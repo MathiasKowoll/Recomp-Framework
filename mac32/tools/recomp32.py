@@ -1252,7 +1252,7 @@ class Translator:
             f.write("};\nconst int ngfuncs = %d;\n" % len(funcs))
             # every stub gets a shim symbol (weak default = unimplemented)
             allimp = sorted({n for n in self.img.stubs.values() if n} | {n for n in self.img.ptrs.values() if n}
-                            | {n for _, n in self.img.extrel})
+                            | {n for _, n in self.img.extrel} | {n for _, n, _ in self.img.binds})
             for n in allimp:
                 f.write('__attribute__((weak)) void I_%s(CPU *c) { unimpl_import(c, "%s"); }\n' % (cname(n), n))
             for a, n in sorted(self.hle.items()):
@@ -1289,6 +1289,9 @@ class Translator:
             f.write("const GPtr gextrel[] = {\n")
             f.write("".join('  {0x%x, "%s"},\n' % (a, n) for a, n in self.img.extrel))
             f.write("};\nconst int ngextrel = %d;\n" % len(self.img.extrel))
+            f.write("const GBind gbinds[] = {\n")
+            f.write("".join('  {0x%x, "%s", %d},\n' % b for b in self.img.binds))
+            f.write("};\nconst int ngbinds = %d;\n" % len(self.img.binds))
             f.write("const GSeg gsegs[] = {\n")
             f.write("".join('  {"%s", 0x%x, 0x%x, 0x%x, 0x%x},\n' % s for s in self.img.segments))
             f.write("};\nconst int ngsegs = %d;\n" % len(self.img.segments))
