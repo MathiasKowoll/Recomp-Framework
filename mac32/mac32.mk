@@ -38,7 +38,7 @@ $(BUILD)/gl_gen.c: $(M32)/tools/glgen.py
 
 GEN_SRC = $(wildcard $(GEN_DIR)/code_*.c) $(GEN_DIR)/tables.c
 GEN_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(GEN_SRC))
-M32_RT  = rt.c shims.c sys.c cxx.c cxxstr.c libc2.c cf.c steam.c fmod.c vorbis.c gl.c objc.c eh.c bink.c
+M32_RT  = rt.c shims.c plain.c sys.c cxx.c cxxstr.c libc2.c libc3.c cf.c steam.c fmod.c vorbis.c gl.c objc.c eh.c bink.c
 # Bink movies: with FFMPEG=1 they decode through FFmpeg (pkg-config libavcodec libavformat libavutil); otherwise they
 # play as black frames. Opt-in: the app then links FFmpeg's dylibs, which `make bundle` does not copy, so a project that
 # ships with FFMPEG=1 has to bundle them (and check FFmpeg's license for the build it uses).

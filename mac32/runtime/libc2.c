@@ -251,6 +251,24 @@ void I__getcwd(CPU *c) {
     else if (strlen(b) + 1 > ARG(1)) { RET(0); return; }
     strcpy(S(dst), b); RET(dst);
 }
+// The blocks mmap handed out, by start, with the length asked for (see munmap). A full table only means that the
+// blocks mapped after it are never freed.
+#include <pthread.h>
+#define NMAPS 4096
+static struct { uint32_t g, len; } maps[NMAPS];
+static pthread_mutex_t maps_lock = PTHREAD_MUTEX_INITIALIZER;
+static void map_note(uint32_t g, uint32_t len) {
+    pthread_mutex_lock(&maps_lock);
+    for (int i = 0; i < NMAPS; i++) if (!maps[i].g) { maps[i].g = g; maps[i].len = len; break; }
+    pthread_mutex_unlock(&maps_lock);
+}
+static int map_take(uint32_t g, uint32_t len) {
+    int r = 0;
+    pthread_mutex_lock(&maps_lock);
+    for (int i = 0; i < NMAPS; i++) if (g && maps[i].g == g) { if (len >= maps[i].len) { maps[i].g = 0; r = 1; } break; }
+    pthread_mutex_unlock(&maps_lock);
+    return r;
+}
 // mmap: guest gets a private copy (writes are not written back; MAP_SHARED writers use msync)
 void I__mmap_UNIX2003(CPU *c) {
     uint32_t len = ARG(1); int flags = (int)ARG(3), fd = (int)ARG(4);
@@ -258,6 +276,7 @@ void I__mmap_UNIX2003(CPU *c) {
     uint32_t g = gmalloc(len);
     memset(M + g, 0, len);
     if (!(flags & MAP_ANON) && fd >= 0) { ssize_t r = pread(fd, M + g, len, off); (void)r; }
+    map_note(g, len);
     RET(g);
 }
 void I__msync_UNIX2003(CPU *c) { RET(0); }
@@ -373,8 +392,6 @@ void I____fixunssfdi(CPU *c) {   // float -> unsigned 64-bit, result in edx:eax
 }
 void I____isfinitef(CPU *c) { float f = ARGF(0); RET((f == f && f - f == 0) ? 1 : 0); }
 // ---- end additions ----
-// munmap pairs with the gmalloc-backed mmap above
-void I__munmap_UNIX2003(CPU *c) { if (ARG(0)) gfree(ARG(0)); RET(0); }
 
 // Darwin memset_pattern4/8/16(void *b, const void *pattern, size_t len): repeat the pattern, last copy truncated
 static void memset_pat(CPU *c, uint32_t psz) {
@@ -535,3 +552,16 @@ void I__getifaddrs(CPU *c) { if (ARG(0)) wr32(ARG(0), 0); errno = ENOTSUP; seter
 void I__freeifaddrs(CPU *c) { (void)c; }
 void I__ldexpf(CPU *c) { RETF(ldexpf(ARGF(0), (int)ARG(1))); }
 void I__exp2f(CPU *c)  { RETF(exp2f(ARGF(0))); }
+
+// ---- memory mapping, for a program with its own allocator ----
+// mmap hands out a block of the guest heap (above). An allocator asks for more than it wants and gives back the
+// head and the tail to get an aligned piece (tcmalloc), so munmap of part of a block must not free it: a block is
+// freed only by an munmap from its start that covers all of what mmap was asked for.
+void I__munmap(CPU *c) { if (map_take(ARG(0), ARG(1))) gfree(ARG(0)); RET(0); }
+void I__munmap_UNIX2003(CPU *c) { I__munmap(c); }
+void I__mprotect(CPU *c) { RET(0); }
+void I__mprotect_UNIX2003(CPU *c) { RET(0); }
+void I__getpagesize(CPU *c) { RET(4096); }            // the guest's page, not the host's 16 KB
+void I__sbrk(CPU *c) { errno = ENOMEM; seterr(); RET(-1); }   // no break to move: allocators fall back to mmap
+void I__pread(CPU *c) { MC(ARG(1), ARG(2)); RET(pread((int)ARG(0), S(ARG(1)), ARG(2), (off_t)(int64_t)ARG64(3))); }
+void I__pwrite(CPU *c) { RET(pwrite((int)ARG(0), S(ARG(1)), ARG(2), (off_t)(int64_t)ARG64(3))); }
