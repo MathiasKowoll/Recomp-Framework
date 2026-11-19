@@ -1104,7 +1104,8 @@ class Translator:
         miss = sum(1 for a in self.eh_sites if a not in known and self.lo <= a < self.hi)
         print("C++ EH: %d functions with landing pads wrapped, %d FDEs with landing pads not matching a function start, %d landing pads outside their function"
               % (self.eh_funcs, miss, self.eh_lost))
-        print("functions: %d  imports used: %d" % (len(funcs), len(self.imports)))
+        print("functions: %d (%d from symbols, %d more from LC_FUNCTION_STARTS)  imports used: %d"
+              % (len(funcs), self.img.func_from_symbols, self.img.func_from_starts, len(self.imports)))
         if self.unsupported:
             print("UNSUPPORTED:", self.unsupported)
 
