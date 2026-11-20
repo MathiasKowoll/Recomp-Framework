@@ -13,7 +13,7 @@
 # Targets: gen (translate), app (build/<APP_NAME>), bundle (build/<BUNDLE_NAME>.app), memcheck (a build that reports
 # guest writes to a chosen range, see rt.c), runtime (compile check), clean.
 # Optional: BUNDLE_NAME (default APP_NAME), INFO_PLIST (the game's own Info.plist; default: generated),
-# GAME_ICON (an .icns from the user's copy of the game), BUNDLE_ID, EXTRA_CFLAGS.
+# GAME_ICON (an .icns from the user's copy of the game), BUNDLE_ID, EXTRA_CFLAGS, EH (C++ exceptions: unwind, flag, none).
 
 CC        ?= clang
 PYTHON    ?= python3
@@ -29,8 +29,13 @@ BUNDLE_NAME ?= $(APP_NAME)
 CFLAGS ?= -O1 -g -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -Wno-unused-variable -Wno-unused-but-set-variable \
           -Wno-deprecated-declarations -I$(M32)/runtime $(EXTRA_CFLAGS)
 
+# C++ exceptions: EH=unwind (eh.c walks the guest's frames and longjmps to the landing pad), EH=flag (eh_flag.c: a
+# flag on the CPU tested after every call) or EH=none (a throw is fatal). The translation and the runtime must agree:
+# change EH, then make gen again.
+EH ?= unwind
+EH_SRC = $(if $(filter flag,$(EH)),eh_flag.c,eh.c)
 gen:
-	$(PYTHON) $(M32)/tools/recomp32.py $(GAME_BIN) $(TEXT_LO) $(TEXT_HI) $(GEN_DIR) $(if $(HLE),--hle $(HLE))
+	$(PYTHON) $(M32)/tools/recomp32.py $(GAME_BIN) $(TEXT_LO) $(TEXT_HI) $(GEN_DIR) $(if $(HLE),--hle $(HLE)) --eh=$(EH)
 
 $(BUILD)/gl_gen.c: $(M32)/tools/glgen.py
 	@mkdir -p $(BUILD)
@@ -38,7 +43,7 @@ $(BUILD)/gl_gen.c: $(M32)/tools/glgen.py
 
 GEN_SRC = $(wildcard $(GEN_DIR)/code_*.c) $(GEN_DIR)/tables.c
 GEN_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(GEN_SRC))
-M32_RT  = rt.c shims.c plain.c sys.c cxx.c cxxstr.c libc2.c libc3.c cf.c steam.c fmod.c vorbis.c gl.c objc.c eh.c bink.c
+M32_RT  = rt.c shims.c plain.c sys.c cxx.c cxxstr.c libc2.c libc3.c cf.c steam.c fmod.c vorbis.c gl.c objc.c $(EH_SRC) bink.c
 # Bink movies: with FFMPEG=1 they decode through FFmpeg (pkg-config libavcodec libavformat libavutil); otherwise they
 # play as black frames. Opt-in: the app then links FFmpeg's dylibs, which `make bundle` does not copy, so a project that
 # ships with FFMPEG=1 has to bundle them (and check FFmpeg's license for the build it uses).

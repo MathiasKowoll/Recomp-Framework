@@ -192,6 +192,8 @@ void I____error(CPU *c)    { RET(g_errno); }
 void I__strerror_UNIX2003(CPU *c) { static uint32_t g; if (g) gfree(g); g = gstrdup(strerror((int)ARG(0))); RET(g); }
 
 // ---------- heap ----------
+uint32_t eh_guest_alloc(uint32_t n) { return gmalloc(n); }   // for eh_flag.c: where exception objects live
+void eh_guest_free(uint32_t p) { gfree(p); }
 // Debug aid: report who asked for an absurd allocation (≥ 1 GiB) before the heap allocator aborts.
 static void big_check(CPU *c, uint32_t n, const char *what) {
     if (n < 0x40000000u) return;
