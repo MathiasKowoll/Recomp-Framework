@@ -5,6 +5,9 @@ Arg codes:  e enum/uint   i int   u uint   f float (1 slot)   d double (2 slots)
             p input pointer (NULL stays NULL)   o output pointer
             B array-buffer-relative pointer (offset when a VBO is bound, else guest pointer)
             X element-buffer-relative pointer
+            U pixel data: an offset when a pixel UNPACK buffer is bound, else a guest pointer
+            K the same for what is read back (a pixel PACK buffer)
+            r an offset into a bound buffer, never a pointer (the indirect draws)
 Return:     v void   u uint   i int
 """
 import sys
@@ -31,7 +34,8 @@ glClientActiveTexture v e
 glColor4f v f f f f
 glColorMask v u u u u
 glColorPointer v i e i B
-glCompressedTexImage2D v e i e i i i i p
+glCompileShader v u
+glCompressedTexImage2D v e i e i i i i U
 glCreateProgram u
 glCreateShader u e
 glCullFace v e
@@ -72,7 +76,7 @@ glGetProgramiv v u e o
 glGetShaderInfoLog v u i o o
 glGetShaderSource v u i o o
 glGetShaderiv v u e o
-glGetTexImage v e i e e o
+glGetTexImage v e i e e K
 glGetTexLevelParameteriv v e i e o
 glGetUniformLocation i u p
 glLightModelf v e f
@@ -90,7 +94,7 @@ glPixelStorei v e i
 glPolygonOffset v f f
 glProgramEnvParameters4fvEXT v e u i p
 glProgramStringARB v e e i p
-glReadPixels v i i i i e e o
+glReadPixels v i i i i e e K
 glRenderbufferStorageEXT v e e i i
 glStencilFunc v e i u
 glStencilMask v u
@@ -98,11 +102,11 @@ glStencilOp v e e e
 glTexCoordPointer v i e i B
 glTexEnvfv v e e p
 glTexEnvi v e e i
-glTexImage2D v e i i i i i e e p
+glTexImage2D v e i i i i i e e U
 glTexParameterf v e e f
 glTexParameterfv v e e p
 glTexParameteri v e e i
-glTexSubImage2D v e i i i i i e e p
+glTexSubImage2D v e i i i i i e e U
 glUniform1f v i f
 glUniform1i v i i
 glUniform4fv v i i p
@@ -114,6 +118,89 @@ glVertexAttrib3fv v u p
 glVertexAttrib4fv v u p
 glVertexAttribPointer v u i e u i B
 glVertexPointer v i e i B
+glBeginQuery v e u
+glBeginTransformFeedback v e
+glBindBufferRange v e u u i i
+glBindProgramPipeline v u
+glBlendEquationSeparatei v u e e
+glBlendFuncSeparatei v u e e e e
+glBlitFramebuffer v i i i i i i i i u e
+glBufferSubData v e i i p
+glCheckFramebufferStatus u e
+glClearBufferuiv v e i p
+glColor4fv v p
+glColorMaskIndexedEXT v u u u u u
+glCompressedTexImage1D v e i e i i i U
+glCompressedTexSubImage1D v e i i i e i U
+glCopyBufferSubData v e e i i i
+glCopyTexImage2D v e i e i i i i i
+glCopyTexSubImage2D v e i i i i i i i
+glDeleteProgramPipelines v i p
+glDeleteQueries v i p
+glDepthBoundsEXT v d d
+glDisableIndexedEXT v e u
+glDrawArraysIndirect v e r
+glDrawArraysInstanced v e i i i
+glDrawElements v e i e X
+glDrawElementsIndirect v e e r
+glDrawElementsInstanced v e i e X i
+glEnableIndexedEXT v e u
+glEndQuery v e
+glEndTransformFeedback v
+glFogCoordPointerEXT v e i B
+glFogfv v e p
+glFogi v e i
+glFramebufferTexture v e e u i
+glGenProgramPipelines v i o
+glGenQueries v i o
+glGenerateMipmapEXT v e
+glGetBooleanv v e o
+glGetBufferSubData v e i i o
+glGetCompressedTexImage v e i K
+glGetFramebufferAttachmentParameteriv v e e e o
+glGetObjectParameterivAPPLE v e u e o
+glGetProgramBinary v u i o o o
+glGetProgramStringARB v e e o
+glGetQueryObjectiv v u e o
+glGetQueryObjectui64v v u e o
+glGetQueryObjectuiv v u e o
+glGetQueryiv v e e o
+glGetRenderbufferParameteriv v e e o
+glGetTexEnvfv v e e o
+glGetTransformFeedbackVarying v u u i o o o o
+glIsEnabled u e
+glIsQuery u u
+glIsTexture u u
+glMateriali v e e i
+glMultMatrixf v p
+glObjectPurgeableAPPLE u e u e
+glObjectUnpurgeableAPPLE u e u e
+glPatchParameteri v e i
+glPrioritizeTextures v i p p
+glProgramBinary v u e p i
+glProgramEnvParameter4fvARB v e u p
+glProgramLocalParameters4fvEXT v e u i p
+glProgramParameteri v u e i
+glProgramUniform1i v u i i
+glProgramUniform1iv v u i i p
+glProgramUniform4fv v u i i p
+glProgramUniform4iv v u i i p
+glProvokingVertexEXT v e
+glQueryCounter v u e
+glScalef v f f f
+glSecondaryColor3fvEXT v p
+glSecondaryColorPointerEXT v i e i B
+glTexGenfv v e e p
+glTexGeni v e e i
+glTexImage1D v e i i i i e e U
+glTexImage3DMultisample v e i e i i i u
+glTexStorage1D v e i e i
+glTexStorage2D v e i e i i
+glTexStorage3D v e i e i i i
+glTexSubImage1D v e i i i e e U
+glTranslatef v f f f
+glUseProgramStages v u u u
+glVertexBlendARB v i
 """
 
 # guestname hostname ret args   (guest calls the name on the left; host function on the right)
@@ -172,10 +259,10 @@ glBlendColor glBlendColor v f f f f
 glClearStencil glClearStencil v i
 glClipPlane glClipPlane v e p
 glColorMaterial glColorMaterial v e e
-glCompressedTexImage3D glCompressedTexImage3D v e i e i i i i i p
+glCompressedTexImage3D glCompressedTexImage3D v e i e i i i i i U
 glCompressedTexImage3DARB glCompressedTexImage3D v e i e i i i i i p
-glCompressedTexSubImage2D glCompressedTexSubImage2D v e i i i i i e i p
-glCompressedTexSubImage3D glCompressedTexSubImage3D v e i i i i i i i e i p
+glCompressedTexSubImage2D glCompressedTexSubImage2D v e i i i i i e i U
+glCompressedTexSubImage3D glCompressedTexSubImage3D v e i i i i i i i e i U
 glDrawBuffer glDrawBuffer v e
 glDrawBuffers glDrawBuffers v i p
 glDrawBuffersARB glDrawBuffers v i p
@@ -205,8 +292,8 @@ glVertex2f glVertex2f v f f
 glBegin glBegin v e
 glEnd glEnd v
 glTexEnvf glTexEnvf v e e f
-glTexImage3D glTexImage3D v e i i i i i i e e p
-glTexSubImage3D glTexSubImage3D v e i i i i i i i e e p
+glTexImage3D glTexImage3D v e i i i i i i e e U
+glTexSubImage3D glTexSubImage3D v e i i i i i i i e e U
 glTexParameteriv glTexParameteriv v e e p
 glUniform1fv glUniform1fv v i i p
 glUniform1iv glUniform1iv v i i p
@@ -243,41 +330,44 @@ glMapBufferARB glUnmapBufferARB
 """
 
 
+def convert(args):
+    """The guest's argument slots, as the host function's arguments."""
+    slot, cargs = 0, []
+    for a in args:
+        if a in "eu": cargs.append("(GLuint)ARG(%d)" % slot); slot += 1
+        elif a == "i": cargs.append("(GLint)ARG(%d)" % slot); slot += 1
+        elif a == "f": cargs.append("ARGF(%d)" % slot); slot += 1
+        elif a == "d": cargs.append("ARGD(%d)" % slot); slot += 2
+        elif a in "po": cargs.append("P(ARG(%d))" % slot); slot += 1
+        elif a == "B": cargs.append("gl_ptr_array(ARG(%d))" % slot); slot += 1
+        elif a == "X": cargs.append("gl_ptr_element(ARG(%d))" % slot); slot += 1
+        elif a == "U": cargs.append("gl_ptr_unpack(ARG(%d))" % slot); slot += 1
+        elif a == "K": cargs.append("gl_ptr_pack(ARG(%d))" % slot); slot += 1
+        elif a == "r": cargs.append("(void *)(uintptr_t)ARG(%d)" % slot); slot += 1
+        else: raise SystemExit("bad code " + a)
+    return slot, cargs
+
+
 def gen(out):
     lines = ['// GENERATED by tools/glgen.py - do not edit', '#define GL_SILENCE_DEPRECATION',
-             '#define GL_DO_NOT_WARN_IF_MULTI_GL_VERSION_HEADERS_INCLUDED', '#include "rt.h"', '#include <OpenGL/gl.h>', '#include <OpenGL/glext.h>', '#include <OpenGL/gl3.h>',
+             '#define GL_DO_NOT_WARN_IF_MULTI_GL_VERSION_HEADERS_INCLUDED', '#include "rt.h"', '#include <OpenGL/gl.h>',
+             '#include <OpenGL/glext.h>', '#include <OpenGL/gl3.h>', '#include <OpenGL/gl3ext.h>',
              'void *gl_ptr_array(uint32_t g);', 'void *gl_ptr_element(uint32_t g);',
+             'void *gl_ptr_unpack(uint32_t g);', 'void *gl_ptr_pack(uint32_t g);',
              'void gl_trace(const char *name);',
              'void gl_trace_args(const char *name, CPU *c, int nslots);', 'void gl_enter(CPU *c); void gl_leave(void);',
              '#define P(g) ((g) ? G2H(g) : NULL)', '']
     for line in SPEC.strip().splitlines():
         if not line.strip(): continue
         name, ret, *args = line.split()
-        slot, cargs = 0, []
-        for a in args:
-            if a in "eu": cargs.append("(GLuint)ARG(%d)" % slot); slot += 1
-            elif a == "i": cargs.append("(GLint)ARG(%d)" % slot); slot += 1
-            elif a == "f": cargs.append("ARGF(%d)" % slot); slot += 1
-            elif a == "d": cargs.append("ARGD(%d)" % slot); slot += 2
-            elif a in "po": cargs.append("P(ARG(%d))" % slot); slot += 1
-            elif a == "B": cargs.append("gl_ptr_array(ARG(%d))" % slot); slot += 1
-            elif a == "X": cargs.append("gl_ptr_element(ARG(%d))" % slot); slot += 1
-            else: raise SystemExit("bad code " + a)
+        slot, cargs = convert(args)
         call = "%s(%s)" % (name, ", ".join(cargs))
         body = call + ";" if ret == "v" else "c->eax = (uint32_t)%s;" % call
         lines.append('void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); gl_enter(c); %s gl_leave(); }' % (name, name, name, slot, body))
     for line in ALIAS.strip().splitlines():
         if not line.strip(): continue
         name, host, ret, *args = line.split()
-        slot, cargs = 0, []
-        for a in args:
-            if a in "eu": cargs.append("(GLuint)ARG(%d)" % slot); slot += 1
-            elif a == "i": cargs.append("(GLint)ARG(%d)" % slot); slot += 1
-            elif a == "f": cargs.append("ARGF(%d)" % slot); slot += 1
-            elif a in "po": cargs.append("P(ARG(%d))" % slot); slot += 1
-            elif a == "B": cargs.append("gl_ptr_array(ARG(%d))" % slot); slot += 1
-            elif a == "X": cargs.append("gl_ptr_element(ARG(%d))" % slot); slot += 1
-            else: raise SystemExit("bad code " + a)
+        slot, cargs = convert(args)
         call = "%s(%s)" % (host, ", ".join(cargs))
         body = call + ";" if ret == "v" else "c->eax = (uint32_t)%s;" % call
         lines.append('void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); gl_enter(c); %s gl_leave(); }' % (name, name, name, slot, body))
