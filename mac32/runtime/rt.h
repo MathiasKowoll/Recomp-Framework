@@ -47,12 +47,31 @@ void rt_on_watch(struct CPU *c, uint32_t a);
 
 extern uint8_t *M;
 
+// RT_TSO: Intel's memory ordering between threads, on ARM. On Intel one thread's stores reach the others in the order
+// they were made, and a game's lock-free code relies on it (publish the data, then the flag). ARM gives no such
+// order to plain loads and stores. With RT_TSO every aligned load of the game's memory is a load-acquire (ldapr)
+// and every aligned store a store-release (stlr), which restores it (store-then-load may still pass each other, as
+// on Intel). An access that is not aligned to its size stays plain: the ordered instructions fault on those, and
+// what threads publish to each other is aligned words.
+#ifdef RT_TSO
+#define RT_LD(T, a) (__builtin_expect(((a) & (sizeof(T) - 1)) == 0, 1) ? __atomic_load_n((T *)(M + (a)), __ATOMIC_ACQUIRE) : rt_ld_##T(a))
+static inline uint16_t rt_ld_uint16_t(uint32_t a) { uint16_t v; memcpy(&v, M + a, 2); return v; }
+static inline uint32_t rt_ld_uint32_t(uint32_t a) { uint32_t v; memcpy(&v, M + a, 4); return v; }
+static inline uint64_t rt_ld_uint64_t(uint32_t a) { uint64_t v; memcpy(&v, M + a, 8); return v; }
+static inline uint8_t  rd8 (uint32_t a) { return __atomic_load_n(M + a, __ATOMIC_ACQUIRE); }
+static inline uint16_t rd16(uint32_t a) { return RT_LD(uint16_t, a); }
+static inline uint32_t rd32(uint32_t a) { return RT_LD(uint32_t, a); }
+static inline uint64_t rd64(uint32_t a) { return RT_LD(uint64_t, a); }
+static inline float    rdf (uint32_t a) { uint32_t u = rd32(a); float v; memcpy(&v, &u, 4); return v; }
+static inline double   rdd (uint32_t a) { uint64_t u = rd64(a); double v; memcpy(&v, &u, 8); return v; }
+#else
 static inline uint8_t  rd8 (uint32_t a) { return M[a]; }
 static inline uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, M + a, 2); return v; }
 static inline uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, M + a, 4); return v; }
 static inline uint64_t rd64(uint32_t a) { uint64_t v; memcpy(&v, M + a, 8); return v; }
 static inline float    rdf (uint32_t a) { float v;    memcpy(&v, M + a, 4); return v; }
 static inline double   rdd (uint32_t a) { double v;   memcpy(&v, M + a, 8); return v; }
+#endif
 #ifdef MEMCHECK
 extern uint32_t rt_mc_lo, rt_mc_hi;
 void rt_mc_hit(uint32_t a, uint32_t n);
@@ -60,12 +79,21 @@ void rt_mc_hit(uint32_t a, uint32_t n);
 #else
 #define MC(a, n) ((void)0)
 #endif
+#ifdef RT_TSO
+static inline void wr8 (uint32_t a, uint8_t v)  { MC(a, 1); __atomic_store_n(M + a, v, __ATOMIC_RELEASE); }
+static inline void wr16(uint32_t a, uint16_t v) { MC(a, 2); if (__builtin_expect(!(a & 1), 1)) __atomic_store_n((uint16_t *)(M + a), v, __ATOMIC_RELEASE); else memcpy(M + a, &v, 2); }
+static inline void wr32(uint32_t a, uint32_t v) { MC(a, 4); if (__builtin_expect(!(a & 3), 1)) __atomic_store_n((uint32_t *)(M + a), v, __ATOMIC_RELEASE); else memcpy(M + a, &v, 4); }
+static inline void wr64(uint32_t a, uint64_t v) { MC(a, 8); if (__builtin_expect(!(a & 7), 1)) __atomic_store_n((uint64_t *)(M + a), v, __ATOMIC_RELEASE); else memcpy(M + a, &v, 8); }
+static inline void wrf (uint32_t a, float v)    { uint32_t u; memcpy(&u, &v, 4); wr32(a, u); }
+static inline void wrd (uint32_t a, double v)   { uint64_t u; memcpy(&u, &v, 8); wr64(a, u); }
+#else
 static inline void wr8 (uint32_t a, uint8_t v)  { MC(a, 1); M[a] = v; }
 static inline void wr16(uint32_t a, uint16_t v) { MC(a, 2); memcpy(M + a, &v, 2); }
 static inline void wr32(uint32_t a, uint32_t v) { MC(a, 4); memcpy(M + a, &v, 4); }
 static inline void wr64(uint32_t a, uint64_t v) { MC(a, 8); memcpy(M + a, &v, 8); }
 static inline void wrf (uint32_t a, float v)    { memcpy(M + a, &v, 4); }
 static inline void wrd (uint32_t a, double v)   { memcpy(M + a, &v, 8); }
+#endif
 static inline XMM rdx(uint32_t a) { XMM v; memcpy(&v, M + a, 16); return v; }
 static inline void wrx(uint32_t a, XMM v) { MC(a, 16); memcpy(M + a, &v, 16); }
 
