@@ -141,10 +141,15 @@ uint32_t guest_func(const char *sym) {
 
 uint32_t guest_call(CPU *c, uint32_t addr, int nargs, const uint32_t *args) {
     CPU *saved = rt_cur; rt_cur = c;
+    // The i386 Mac ABI: esp is a multiple of 16 where the call is made, once the arguments are in place. Compiled
+    // code leans on it (movaps on locals, an index ORed into the address of an aligned local), so a function entered
+    // 4 or 8 bytes off computes wrong values without faulting here.
+    uint32_t sp = C.esp;
+    C.esp = (sp & ~15u) - ((16u - (4u * (uint32_t)nargs & 15u)) & 15u);
     for (int i = nargs - 1; i >= 0; i--) PUSH(args[i]);
     PUSH(0xDEAD0000u);
     call_ind(c, addr);
-    C.esp += 4 * nargs;
+    C.esp = sp;
     rt_cur = saved;
     return C.eax;
 }
