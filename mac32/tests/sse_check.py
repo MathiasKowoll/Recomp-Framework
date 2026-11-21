@@ -78,6 +78,40 @@ rsqrtss xmm0, xmm0 : ~
 minss xmm0, xmm0 : f
 maxss xmm0, xmm0 : f
 cmpltss xmm0, xmm0 : i
+haddps xmm0, xmm0 : f
+haddpd xmm0, xmm0 : d
+hsubps xmm0, xmm0 : f
+hsubpd xmm0, xmm0 : d
+phaddd xmm0, xmm0 : i
+phaddw xmm0, xmm0 : i
+phsubd xmm0, xmm0 : i
+pshufb xmm0, xmm0 : i
+palignr xmm0, xmm0, 4 : i
+palignr xmm0, xmm0, 8 : i
+palignr xmm0, xmm0, 12 : i
+andnps xmm0, xmm0 : i
+orps xmm0, xmm0 : i
+pandn xmm0, xmm0 : i
+paddd xmm0, xmm0 : i
+psubd xmm0, xmm0 : i
+pmuludq xmm0, xmm0 : i
+pcmpeqd xmm0, xmm0 : i
+pcmpgtd xmm0, xmm0 : i
+cvtps2pd xmm0, xmm0 : d
+cvtpd2ps xmm0, xmm0 : f
+cvtss2sd xmm0, xmm0 : d
+cvtsd2ss xmm0, xmm0 : f
+divss xmm0, xmm0 : f
+subss xmm0, xmm0 : f
+divps xmm0, xmm0 : f
+minps xmm0, xmm0 : f
+maxps xmm0, xmm0 : f
+cmpleps xmm0, xmm0 : i
+cmpneqps xmm0, xmm0 : i
+shufpd xmm0, xmm0, 1 : i
+punpcklqdq xmm0, xmm0 : i
+punpckhdq xmm0, xmm0 : i
+pshuflw xmm0, xmm0, 0x1b : i
 cmpltss xmm0, xmm1 : i
 cmpeqss xmm0, xmm1 : i
 cmpneqss xmm0, xmm1 : i
