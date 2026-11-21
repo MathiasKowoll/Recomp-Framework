@@ -265,7 +265,7 @@ class FuncGen:
                 for t in self.jump_table(i): self.labels.add(t)
         self.labels |= self.pads & self.addrs
         f = self.out
-        f.append("void F_%x(CPU *c) { /* %s */" % (self.addr, self.img.func_names[self.addr]))
+        f.append("void F_%x(CPU *restrict c) { /* %s */" % (self.addr, self.img.func_names[self.addr]))   # restrict: guest stores do not touch the CPU
         f.append("    uint32_t cf = 0, zf = 0, sf = 0, of = 0, pf = 0; (void)cf; (void)zf; (void)sf; (void)of; (void)pf;")
         f.append("    TRACE_FN(0x%x);" % self.addr)
         for k, i in enumerate(self.ins):

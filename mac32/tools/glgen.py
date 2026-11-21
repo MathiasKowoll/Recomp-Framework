@@ -305,7 +305,8 @@ def gen(out):
             else: raise SystemExit("bad code " + a)
         call = "%s(%s)" % (name, ", ".join(cargs))
         body = call + ";" if ret == "v" else "c->eax = (uint32_t)%s;" % call
-        lines.append('void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); %s }' % (name, name, name, slot, body))
+        # weak: a game's own shim of the same name (one that keeps track of state, say) takes its place
+        lines.append('__attribute__((weak)) void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); %s }' % (name, name, name, slot, body))
     open(out, "w").write("\n".join(lines) + "\n")
 
 
