@@ -37,9 +37,9 @@ void eh_uncaught(struct CPU *c, const char *where);
 
 typedef void (*gfn)(CPU *c);
 extern uint8_t rt_watch[];
-void rt_on_watch(struct CPU *c, uint32_t a);
+int rt_on_watch(struct CPU *c, uint32_t a);   // 1: the function has been run some other way, return at once
 #ifndef NO_TRACE
-#define TRACE_FN(a) do { c->fn = (a); if (__builtin_expect(rt_watch[(a) >> 3] & (1u << ((a) & 7)), 0)) rt_on_watch(c, (a)); } while (0)
+#define TRACE_FN(a) do { c->fn = (a); if (__builtin_expect(rt_watch[(a) >> 3] & (1u << ((a) & 7)), 0) && rt_on_watch(c, (a))) return; } while (0)
 #else
 #define TRACE_FN(a) ((void)0)
 #endif

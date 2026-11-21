@@ -431,9 +431,9 @@ static void list_init(const char *env, uint32_t *out, int *n) {
 // Carbon-event -> Win32-message converter)
 uint32_t rt_msg_capture_ptr; static uint32_t msgcap_fn;
 static void msgcap_init(void) { const char *s = getenv("RT32_MSG_CAPTURE"); if (!s) return; msgcap_fn = (uint32_t)strtoul(s, NULL, 16); rt_watch[msgcap_fn >> 3] |= (uint8_t)(1u << (msgcap_fn & 7)); }
-void rt_on_watch(CPU *c, uint32_t a) {
-    if (msgcap_fn && a == msgcap_fn) { rt_msg_capture_ptr = rd32(c->esp + 8); return; }
-    for (int i = 0; i < nfence; i++) if (a == fence_fns[i]) { __sync_synchronize(); return; }
+int rt_on_watch(CPU *c, uint32_t a) {
+    if (msgcap_fn && a == msgcap_fn) { rt_msg_capture_ptr = rd32(c->esp + 8); return 0; }
+    for (int i = 0; i < nfence; i++) if (a == fence_fns[i]) { __sync_synchronize(); return 0; }
     for (int i = 0; i < nabort; i++) if (a == abort_fns[i]) {
         fprintf(stderr, "[rt] stopping at %s (RT32_ABORT_ON)\n", rt_func_name(a));
         for (int k = 1; k <= 2; k++) { uint32_t s = rd32(c->esp + 4 * k); if (s < 0x1000 || s >= 0xF0000000u) continue;
@@ -446,8 +446,8 @@ void rt_on_watch(CPU *c, uint32_t a) {
         fprintf(stderr, "[diag] present#%d: %s entered; %s back to normal\n", host_present_count, rt_func_name(a), rt_func_name(dr_fn)); }
     dp_step(c, a);
     dc_step(c, a);
-    if (pe_step(c, a)) return;
-    if (ws_step(c, a)) return;
+    if (pe_step(c, a)) return 0;
+    if (ws_step(c, a)) return 0;
     if (mc_arm_fn && a == mc_arm_fn) {   // arm MEMCHECK range on entry of the arm function
         static int n; int want = getenv("RT32_MC_ARM_N") ? atoi(getenv("RT32_MC_ARM_N")) : 1;
         if (++n == want) { rt_mc_lo = mc_lo_cfg; rt_mc_hi = mc_hi_cfg; fprintf(stderr, "[memcheck] armed 0x%x-0x%x\n", rt_mc_lo, rt_mc_hi); }
@@ -460,12 +460,12 @@ void rt_on_watch(CPU *c, uint32_t a) {
         mw_pagesz = (size_t)getpagesize(); mw_page = (uint8_t *)(((uintptr_t)(M + mw_addr)) & ~(mw_pagesz - 1));
         mw_protect(1);
         fprintf(stderr, "[memwatch] armed on 0x%x\n", mw_addr);
-        return;
+        return 0;
     }
-    if (mw_armed) return;
+    if (mw_armed) return 0;
 
     int st; char *d = __cxa_demangle(rt_func_name(a) + 1, NULL, NULL, &st);
-    { extern volatile int host_present_count; static int wb = 2000; if (wb-- <= 0) { free(d); return; }
+    { extern volatile int host_present_count; static int wb = 2000; if (wb-- <= 0) { free(d); return 0; }
       fprintf(stderr, "[watch] present#%d ", host_present_count); }
     if (getenv("RT32_WATCH_DUMP_ARG")) {   // "n:words": also print `words` words at the pointer in argument n (1-based)
         int an = 0, nw = 0; sscanf(getenv("RT32_WATCH_DUMP_ARG"), "%d:%d", &an, &nw);
@@ -524,6 +524,7 @@ void rt_on_watch(CPU *c, uint32_t a) {
             if (!odd && k >= 2) fprintf(stderr, "          arg%d: L\"%s\"\n", i, w);
         }
     }
+    return 0;
 }
 static void watch_init(void) {
     if (getenv("RT32_MC_LO") && getenv("RT32_MC_ARM")) {
