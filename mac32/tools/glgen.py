@@ -135,7 +135,6 @@ glBlendColor v f f f f
 glBlendEquationSeparatei v u e e
 glBlendFuncSeparatei v u e e e e
 glBlitFramebuffer v i i i i i i i i u e
-glBufferParameteriAPPLE v e e i
 glBufferSubData v e i i p
 glCheckFramebufferStatus u e
 glClampColorARB v e e

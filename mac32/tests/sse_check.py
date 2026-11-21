@@ -48,6 +48,36 @@ maxss xmm0, MEM4 : f
 sqrtss xmm0, xmm1 : f
 sqrtsd xmm0, xmm1 : d
 cmpless xmm0, xmm1 : i
+shufps xmm0, xmm0, 0x00 : i
+shufps xmm0, xmm0, 0x55 : i
+shufps xmm0, xmm0, 0xaa : i
+shufps xmm0, xmm0, 0xff : i
+shufps xmm0, xmm0, 0x1b : i
+shufps xmm0, xmm0, 0xc9 : i
+shufps xmm0, xmm0, 0xd2 : i
+pshufd xmm0, xmm0, 0x1b : i
+pshufd xmm0, xmm0, 0xc9 : i
+pshufd xmm0, xmm0, 0x55 : i
+unpcklps xmm0, xmm0 : i
+unpckhps xmm0, xmm0 : i
+movhlps xmm0, xmm0 : i
+movlhps xmm0, xmm0 : i
+mulps xmm0, xmm0 : f
+addps xmm0, xmm0 : f
+subps xmm0, xmm0 : f
+mulss xmm0, xmm0 : f
+addss xmm0, xmm0 : f
+xorps xmm0, xmm0 : i
+andps xmm0, xmm0 : i
+movss xmm0, xmm0 : i
+movaps xmm0, xmm0 : i
+unpcklpd xmm0, xmm0 : i
+punpckldq xmm0, xmm0 : i
+sqrtss xmm0, xmm0 : f
+rsqrtss xmm0, xmm0 : ~
+minss xmm0, xmm0 : f
+maxss xmm0, xmm0 : f
+cmpltss xmm0, xmm0 : i
 cmpltss xmm0, xmm1 : i
 cmpeqss xmm0, xmm1 : i
 cmpneqss xmm0, xmm1 : i

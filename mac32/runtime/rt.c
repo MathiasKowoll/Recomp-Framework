@@ -167,7 +167,7 @@ void rt_mc_hit(uint32_t a, uint32_t n) {
 #include <stdio.h>
 extern char *__cxa_demangle(const char *, char *, size_t *, int *);
 static uint32_t mw_arm_fn;
-void rt_on_watch(CPU *c, uint32_t a) {
+int rt_on_watch(CPU *c, uint32_t a) {
     if (mc_arm_fn && a == mc_arm_fn) {   // arm MEMCHECK range on entry of the arm function
         static int n; int want = getenv("RT32_MC_ARM_N") ? atoi(getenv("RT32_MC_ARM_N")) : 1;
         if (++n == want) { rt_mc_lo = mc_lo_cfg; rt_mc_hi = mc_hi_cfg; fprintf(stderr, "[memcheck] armed 0x%x-0x%x\n", rt_mc_lo, rt_mc_hi); }
@@ -224,6 +224,7 @@ void rt_on_watch(CPU *c, uint32_t a) {
         while (n < 200 && s[n] >= 0x20 && s[n] < 0x7f) n++;
         if (n >= 4 && (s[n] == 0 || s[n] == '\n')) fprintf(stderr, "          arg%d: \"%.*s\"\n", i, n, s);
     }
+    return 0;
 }
 static void watch_init(void) {
     if (getenv("RT32_MC_LO") && getenv("RT32_MC_ARM")) {
