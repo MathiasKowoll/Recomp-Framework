@@ -49,7 +49,7 @@ int rt_on_watch(struct CPU *c, uint32_t a);   // 1: the function has been run so
 // compiled): a store into guest memory goes through a char pointer, which may alias anything, so without this the
 // compiler loads M again after every store. The runtime, which sets it once at start, sees the plain declaration.
 #ifdef RT_M_CONST
-extern uint8_t *const M;
+extern uint8_t *const M __attribute__((visibility("hidden")));   // hidden: read directly, not through the table of global addresses
 #else
 extern uint8_t *M;
 #endif
