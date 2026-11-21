@@ -45,7 +45,14 @@ int rt_on_watch(struct CPU *c, uint32_t a);   // 1: the function has been run so
 #endif
 #define C (*c)
 
+// The base of the guest's memory. The translated code is told it never changes (RT_M_CONST, set where that code is
+// compiled): a store into guest memory goes through a char pointer, which may alias anything, so without this the
+// compiler loads M again after every store. The runtime, which sets it once at start, sees the plain declaration.
+#ifdef RT_M_CONST
+extern uint8_t *const M;
+#else
 extern uint8_t *M;
+#endif
 
 #ifdef MEMCHECK
 extern uint32_t rt_mc_lo, rt_mc_hi;

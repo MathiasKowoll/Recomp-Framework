@@ -381,12 +381,12 @@ class FuncGen:
         lps = [a for a in self.lps if a in self.addrs]
         for a in lps: self.labels.add(a)
         if lps:
-            f.append("static __attribute__((noinline)) void B_%x(CPU *c, uint32_t eh_lp) { /* %s (body; C++ landing pads) */" % (self.addr, self.img.func_names[self.addr]))
+            f.append("static __attribute__((noinline)) void B_%x(CPU *restrict c, uint32_t eh_lp) { /* %s (body; C++ landing pads) */" % (self.addr, self.img.func_names[self.addr]))
             f.append("    uint32_t cf = 0, zf = 0, sf = 0, of = 0, pf = 0; (void)cf; (void)zf; (void)sf; (void)of; (void)pf;")
             f.append("    switch (eh_lp) { %s default: break; }" % " ".join("case 0x%x: goto L_%x;" % (a, a) for a in lps))
             self.tr.eh_funcs += 1
         else:
-            f.append("void F_%x(CPU *c) { /* %s */" % (self.addr, self.img.func_names[self.addr]))
+            f.append("void F_%x(CPU *restrict c) { /* %s */" % (self.addr, self.img.func_names[self.addr]))   # restrict: guest stores do not touch the CPU
             f.append("    uint32_t cf = 0, zf = 0, sf = 0, of = 0, pf = 0; (void)cf; (void)zf; (void)sf; (void)of; (void)pf;")
         f.append("    TRACE_FN(0x%x);" % self.addr)
         for k, i in enumerate(self.ins):

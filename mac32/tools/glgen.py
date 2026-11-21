@@ -27,6 +27,7 @@ glBlendEquation v e
 glBlendEquationSeparate v e e
 glBlendFunc v e e
 glBlendFuncSeparate v e e e e
+glBufferData v e i p e
 glClear v u
 glClearColor v f f f f
 glClearDepth v d
@@ -70,6 +71,7 @@ glGenRenderbuffersEXT v i o
 glGenTextures v i o
 glGenVertexArraysAPPLE v i o
 glGetError u
+glGetIntegerv v e o
 glGetProgramInfoLog v u i o o
 glGetProgramiv v u e o
 
@@ -206,8 +208,10 @@ glVertexBlendARB v i
 # guestname hostname ret args   (guest calls the name on the left; host function on the right)
 # glBlitFramebuffer and glBlitFramebufferEXT were removed from this table. They are hand-written in
 # runtime/gl.c now, because copies to the window must be mapped from the game's resolution to the real window (and
-# may be handed to MetalFX). Do not add them back here: the linker would report a duplicate symbol.
-# The same goes for glValidateProgram (hand-written in gl.c: optional shader warm-up).
+# may be handed to MetalFX). The same goes for glValidateProgram (hand-written in gl.c: optional shader warm-up).
+# The shims generated here are weak, so gl.c's are the ones linked; a game with its own OpenGL layer in place of
+# gl.c gets the plain ones from SPEC (glBlitFramebuffer, glBufferData, glBufferSubData and glGetIntegerv are there
+# for that).
 ALIAS = """
 glBindBufferBase glBindBufferBase v e u u
 glBindSampler glBindSampler v u u
@@ -356,6 +360,8 @@ def gen(out):
              'void *gl_ptr_unpack(uint32_t g);', 'void *gl_ptr_pack(uint32_t g);',
              'void gl_trace(const char *name);',
              'void gl_trace_args(const char *name, CPU *c, int nslots);', 'void gl_enter(CPU *c); void gl_leave(void);',
+             '// gl.c has the real ones; a game that links its own OpenGL layer instead of gl.c may have no use for these',
+             '__attribute__((weak)) void gl_enter(CPU *c) { (void)c; }', '__attribute__((weak)) void gl_leave(void) {}',
              '#define P(g) ((g) ? G2H(g) : NULL)', '']
     for line in SPEC.strip().splitlines():
         if not line.strip(): continue
@@ -363,17 +369,18 @@ def gen(out):
         slot, cargs = convert(args)
         call = "%s(%s)" % (name, ", ".join(cargs))
         body = call + ";" if ret == "v" else "c->eax = (uint32_t)%s;" % call
-        lines.append('void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); gl_enter(c); %s gl_leave(); }' % (name, name, name, slot, body))
+        # weak: a game's own shim of the same name (one that keeps track of state, say) takes its place
+        lines.append('__attribute__((weak)) void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); gl_enter(c); %s gl_leave(); }' % (name, name, name, slot, body))
     for line in ALIAS.strip().splitlines():
         if not line.strip(): continue
         name, host, ret, *args = line.split()
         slot, cargs = convert(args)
         call = "%s(%s)" % (host, ", ".join(cargs))
         body = call + ";" if ret == "v" else "c->eax = (uint32_t)%s;" % call
-        lines.append('void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); gl_enter(c); %s gl_leave(); }' % (name, name, name, slot, body))
+        lines.append('__attribute__((weak)) void I__%s(CPU *c) { gl_trace("%s"); gl_trace_args("%s", c, %d); gl_enter(c); %s gl_leave(); }' % (name, name, name, slot, body))
     for name in " ".join(STUBS.split("\n")).split():
         if name in ("glMapBufferARB", "glUnmapBufferARB"): continue
-        lines.append('void I__%s(CPU *c) { static int once; if (!once++) fprintf(stderr, "[gl] stub (not available in a core context, does nothing): %s\\n"); c->eax = 0; }' % (name, name))
+        lines.append('__attribute__((weak)) void I__%s(CPU *c) { static int once; if (!once++) fprintf(stderr, "[gl] stub (not available in a core context, does nothing): %s\\n"); c->eax = 0; }' % (name, name))
     lines.insert(1, '#include <stdio.h>')
     open(out, "w").write("\n".join(lines) + "\n")
 
