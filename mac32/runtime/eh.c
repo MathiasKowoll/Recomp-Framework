@@ -112,7 +112,25 @@ void I____cxa_allocate_exception(CPU *c) { uint32_t p = eh_guest_alloc(ARG(0) ? 
 void I____cxa_free_exception(CPU *c) { eh_guest_free(ARG(0)); }
 void I____cxa_throw(CPU *c) {
     c->exc_obj = ARG(0); c->exc_type = ARG(1); c->exc_dtor = ARG(2); c->exc = 1;
-    if (logging()) { const char *t = type_name(c->exc_type); fprintf(stderr, "[eh] throw of %s from %s\n", t ? t : "?", rt_func_name(rd32(c->esp))); }
+    if (logging()) {
+        const char *t = type_name(c->exc_type);
+        fprintf(stderr, "[eh] throw of %s from %s\n", t ? t : "?", rt_func_name(rd32(c->esp)));
+        // A string thrown is a message (an engine's fatal error, usually), and what it says is the finding:
+        // char (Pc, PKc), 16-bit (Pt, PKt: Unreal's TCHAR here) or wchar_t (Pw, PKw).
+        const char *k = t && t[0] == 'P' ? t + 1 + (t[1] == 'K') : NULL;
+        uint32_t str = k && (k[0] == 'c' || k[0] == 't' || k[0] == 'w') && !k[1] ? rd32(c->exc_obj) : 0;
+        if (str >= 0x1000 && str < 0xE0000000u) {
+            int w = k[0] == 'c' ? 1 : k[0] == 't' ? 2 : 4;
+            char out[400]; int n = 0;
+            for (uint32_t at = str; n < 398; at += (uint32_t)w) {
+                uint32_t ch = w == 1 ? rd8(at) : w == 2 ? rd16(at) : rd32(at);
+                if (!ch) break;
+                out[n++] = ch >= 32 && ch < 127 ? (char)ch : ch == '\n' ? ' ' : '?';
+            }
+            out[n] = 0;
+            fprintf(stderr, "[eh]   it says: %s\n", out);
+        }
+    }
 }
 void I____cxa_begin_catch(CPU *c) {
     if (ncaught < NCAUGHT) { caught[ncaught].obj = ARG(0); caught[ncaught].type = c->exc_type; caught[ncaught].rethrown = 0; }
