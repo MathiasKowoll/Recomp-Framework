@@ -1038,6 +1038,8 @@ class FuncGen:
               % (src, D, n, fi, fo, sat, fi, fo, n, sat, D)); return True
         if m == "pmaddwd" and src:
             e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}, r_; for (int k = 0; k < 2; k++) r_.i[k] = (int32_t)((uint32_t)(d_.h[2*k] * s_.h[2*k]) + (uint32_t)(d_.h[2*k+1] * s_.h[2*k+1])); %s = r_.q[0]; }" % (src, D, D)); return True
+        if m == "psadbw" and src:   # the sum of the 8 absolute byte differences, in the low word
+            e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}; uint32_t t = 0; for (int k = 0; k < 8; k++) { int v = d_.b[k] - s_.b[k]; t += v < 0 ? -v : v; } %s = t; }" % (src, D, D)); return True
         raise Unsupported("mmx " + m)
 
     def vec(self, i, m, ops):
@@ -1127,6 +1129,11 @@ class FuncGen:
             e("{ XMM s_ = %s, d_ = %s, r_ = {0}; for (int h = 0; h < 2; h++) { uint32_t t = 0; for (int k = 0; k < 8; k++) { int v = d_.b[h*8+k] - s_.b[h*8+k]; t += v < 0 ? -v : v; } r_.q[h] = t; } %s = r_; }" % (src, D, D)); return True
         if m == "pshufb" and src:
             e("{ XMM s_ = %s, d_ = %s, r_; for (int k = 0; k < 16; k++) r_.b[k] = (s_.b[k] & 0x80) ? 0 : d_.b[s_.b[k] & 15]; %s = r_; }" % (src, D, D)); return True
+        if m == "mpsadbw" and src and imm is not None:
+            # eight sums of absolute differences: destination bytes from (imm bit 2) * 4 on, against the source's
+            # 4-byte block number imm & 3
+            e("{ XMM s_ = %s, d_ = %s, r_; for (int i = 0; i < 8; i++) { uint32_t t = 0; for (int k = 0; k < 4; k++) { int v = d_.b[%d + i + k] - s_.b[%d + k]; t += v < 0 ? -v : v; } r_.w[i] = (uint16_t)t; } %s = r_; }"
+              % (src, D, 4 * ((imm >> 2) & 1), 4 * (imm & 3), D)); return True
         if m == "shufps" and imm is not None:
             e("{ XMM s_ = %s, d_ = %s; d_.vu = __builtin_shufflevector(d_.vu, s_.vu, %d, %d, %d, %d); %s = d_; }"
               % (S_(ops[1]), D, imm & 3, (imm >> 2) & 3, 4 + ((imm >> 4) & 3), 4 + ((imm >> 6) & 3), D)); return True
@@ -1255,6 +1262,7 @@ class FuncGen:
             e("{ double a = ST(0), b = %s; if (a != a || b != b) { zf = cf = 1; pr = 0; } else { zf = a == b; cf = a < b; pr = 1; } of = sf = 0;%s }"
               % (st(ops[1]) if len(ops) > 1 else "ST(1)", " FPOP(c);" if m.endswith("p") else "")); return True
         if m == "fstp" and not ops: e("FPOP(c);"); return True
+        if m == "ffree": return True   # the x87 stack is kept as doubles with a top index: no tags to mark empty
         raise Unsupported(m)
 
 
@@ -1330,13 +1338,22 @@ class Translator:
                 fi = pe.base + u32s("<I", hd)[0]
                 magic, maxst, umap, ntry, tmap = u32s("<IiIII", fi)
             except KeyError: continue
-            if not (0x19930520 <= magic <= 0x19930522) or not (0 < ntry < 100000): continue
+            if not (0x19930520 <= magic <= 0x19930522): continue
+            # the unwind map's actions (destructor funclets) are called by the runtime: function starts too. Small
+            # ones (lea rcx, [rdx + n] ; jmp dtor) have no .pdata entry of their own.
+            if 0 < maxst < 100000 and umap:
+                for k in range(maxst):
+                    try: tostate, action = u32s("<iI", pe.base + umap + 8 * k)
+                    except KeyError: break
+                    if action and pe.is_code(pe.base + action): starts.add(pe.base + action)
+            if not (0 < ntry < 100000): continue
             self.eh_sites.add(s)
             for t in range(ntry):
                 lo, hi, ch, nc, hs = u32s("<iiiII", pe.base + tmap + 20 * t)
                 for k in range(min(nc, 1000)):
                     adj, pt, disp, haddr, dframe = u32s("<IIiII", pe.base + hs + 20 * k)
                     fa = pe.base + haddr
+                    if pe.is_code(fa): starts.add(fa)   # the catch block is called by the runtime
                     if fa not in pe.pdata: continue
                     fe = pe.pdata[fa][0]
                     for (a, sz, mn, opst) in lite.disasm_lite(code[fa - pe.text_lo:fe - pe.text_lo], fa):
@@ -1393,17 +1410,21 @@ class Translator:
         # non-.pdata start that the previous start's straight-line code runs across.
         TERM = ("ret", "jmp", "int3", "ud2", "hlt", "bnd ")
         JTAB_LOAD = re.compile(r"\[\w+ \+ \w+\*4 \+ (0x[0-9a-f]+)\]")
+        # One pass in address order, decoding from the last start that was kept: a bogus start must not get the
+        # real one after it dropped (decoding from inside an instruction runs across anything), and an instruction
+        # that ends a function can itself be what a bogus start sits inside (a jmp's displacement).
         while True:
-            srt = sorted(starts); drop = set()
-            for k in range(1, len(srt)):
-                s, t = srt[k - 1], srt[k]
-                if t in pe.pdata or s in drop: continue
+            srt = sorted(starts); drop = set(); prev = None
+            for t in srt:
+                if prev is None or t in pe.pdata: prev = t; continue
+                s = prev
                 a, ended, cases, table = s, False, False, None
                 for (x, sz, mn, opst) in lite.disasm_lite(pe.read(s, t - s + 16), s):
                     if x >= t: break
                     if cases and (mn == "nop" or (table is not None and x >= table)):
                         ended = True; break   # padding, or the jump table (data) after the case blocks
                     a = x + sz
+                    if a > t: break           # this instruction runs across t
                     tm = JTAB_LOAD.search(opst) if mn in ("mov", "movsxd") else None
                     if tm: table = pe.base + int(tm.group(1), 16)
                     if mn.startswith(TERM):
@@ -1412,7 +1433,8 @@ class Translator:
                         if mn == "jmp" and opst in REG and table is not None and table > x: cases = True; continue
                         if cases and mn in ("jmp", "ret"): continue
                         ended = True; break
-                if not ended and a > t: drop.add(t)
+                if not ended and a > t: drop.add(t); continue
+                prev = t
             if not drop: break
             print("dropped %d mid-instruction starts: %s" % (len(drop), " ".join("%x" % t for t in sorted(drop))))
             starts -= drop
