@@ -130,6 +130,7 @@ void I_shell32_dll_SHGetKnownFolderPath(CPU *c) {
         { 0xFDD39AD0u, "C:\\users\\Player\\Documents" },             // FOLDERID_Documents
         { 0xF1B32785u, "C:\\users\\Player\\AppData\\Local" },        // FOLDERID_LocalAppData
         { 0x3EB685DBu, "C:\\users\\Player\\AppData\\Roaming" },      // FOLDERID_RoamingAppData
+        { 0xA520A1A4u, "C:\\users\\Player\\AppData\\LocalLow" },     // FOLDERID_LocalAppDataLow (Unity's persistentDataPath)
         { 0x62AB5D82u, "C:\\ProgramData" },                          // FOLDERID_ProgramData
         { 0x5E6C858Fu, "C:\\users\\Player" },                        // FOLDERID_Profile
     };
@@ -368,17 +369,6 @@ void I_winmm_dll_waveOutClose(CPU *c) {
 }
 
 // ---------------- wide names, command line, jobs, affinity ----------------
-// the W forms of the names above (sizes in characters)
-static int put_name_w(uint64_t buf, uint64_t psize, const char *s, int count_nul) {
-    uint32_t need = (uint32_t)strlen(s) + 1, have = rd32(psize);
-    if (have < need) { wr32(psize, need); set_last_error(count_nul ? 122 : 111); return 0; }
-    for (uint32_t i = 0; i < need; i++) wr16(buf + 2 * i, (uint16_t)(uint8_t)s[i]);
-    wr32(psize, count_nul ? need : need - 1);
-    return 1;
-}
-void I_advapi32_dll_GetUserNameW(CPU *c) { RET(put_name_w(A0, A1, "Player", 1)); }
-void I_kernel32_dll_GetComputerNameW(CPU *c) { RET(put_name_w(A0, A1, rt_game.computer_name ? rt_game.computer_name : "MAC", 0)); }
-
 // CommandLineToArgvW(cmdline, *argc) -> LPWSTR[] in one LocalAlloc block (the caller frees it with LocalFree).
 // Windows' rules: argv[0] runs to the next quote pair or whitespace with no escapes; in later arguments, 2n
 // backslashes before a quote are n backslashes and the quote toggles quoting, 2n+1 are n and a literal quote; "" inside

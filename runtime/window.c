@@ -1146,6 +1146,7 @@ void I_user32_dll_SystemParametersInfoA(CPU *c) {
     case 0x10: wr32(pv, 0); RET(1); return;       // SPI_GETSCREENSAVEACTIVE
     case 0x03: wr32(pv, 6); wr32(pv + 4, 10); wr32(pv + 8, 1); RET(1); return;   // SPI_GETMOUSE
     case 0x70: wr32(pv, 10); RET(1); return;      // SPI_GETMOUSESPEED
+    case 0x5E: wr32(pv, 0); RET(1); return;       // SPI_GETMOUSETRAILS: none
     case 0x0A: wr32(pv, 31); RET(1); return;      // SPI_GETKEYBOARDSPEED
     case 0x16: wr32(pv, 1); RET(1); return;       // SPI_GETKEYBOARDDELAY
     case 0x68: wr32(pv, 3); RET(1); return;       // SPI_GETWHEELSCROLLLINES

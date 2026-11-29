@@ -72,9 +72,7 @@ void I_kernel32_dll_GetUserDefaultLocaleName(CPU *c) { uint32_t r = put_text(A0,
 void I_kernel32_dll_LCIDToLocaleName(CPU *c) { uint32_t r = put_text(A1, (uint32_t)A2, "en-US", 1); RET(r < (uint32_t)A2 || !A1 ? r + (A1 ? 1 : 0) : 0); }
 void I_kernel32_dll_LocaleNameToLCID(CPU *c) { RET(0x409); }
 void I_kernel32_dll_ResolveLocaleName(CPU *c) { uint32_t r = put_text(A1, (uint32_t)A2, "en-US", 1); RET(r < (uint32_t)A2 ? r + 1 : 0); }
-// GetLocaleInfoW(lcid, type, buf, n): GetLocaleInfoEx's values
 void I_kernel32_dll_GetLocaleInfoEx(CPU *c);
-void I_kernel32_dll_GetLocaleInfoW(CPU *c) { c->rcx = 0; I_kernel32_dll_GetLocaleInfoEx(c); }
 void I_kernel32_dll_GetUserGeoID(CPU *c) { RET(244); }   // United States
 // GetGeoInfoW(geoid, type, buf, n, lang): GEO_ISO2 (4) and GEO_ISO3 (5); other types are not known
 void I_kernel32_dll_GetGeoInfoW(CPU *c) {
@@ -132,9 +130,8 @@ void I_kernel32_dll_SetHandleInformation(CPU *c) { RET(1); }
 void I_kernel32_dll_VirtualUnlock(CPU *c) { RET(1); }
 void I_kernel32_dll_SetCriticalSectionSpinCount(CPU *c) { RET(0); }   // the previous spin count
 void I_kernel32_dll_DebugBreak(CPU *c) { rt_log("[win32] DebugBreak (return 0x%llx)\n", (unsigned long long)rd64(c->rsp)); rt_backtrace(c); }
-void I_kernel32_dll_RtlCaptureStackBackTrace(CPU *c) { if (AN(4)) wr32(AN(4), 0); RET(0); }   // no frames captured
-// SetDllDirectoryW / GetDllDirectoryW: translated DLLs are found by the runtime, not by a search path
-void I_kernel32_dll_SetDllDirectoryW(CPU *c) { RET(1); }
+// RtlCaptureStackBackTrace(skip, count, frames, *hash): no frames captured; the hash is the fourth argument
+void I_kernel32_dll_RtlCaptureStackBackTrace(CPU *c) { if (A3) wr32(A3, 0); RET(0); }
 void I_kernel32_dll_GetDllDirectoryW(CPU *c) { if (A1 && A0) wr16(A1, 0); RET(0); }
 // resources: the image's resource section is not served
 void I_kernel32_dll_FindResourceW(CPU *c) { set_last_error(1813); RET(0); }   // ERROR_RESOURCE_TYPE_NOT_FOUND
@@ -243,9 +240,11 @@ void I_kernel32_dll_SetFileTime(CPU *c) {
 // FormatMessageW(flags, source, id, lang, buffer, size, args): FormatMessageA's text in UTF-16
 void I_kernel32_dll_FormatMessageW(CPU *c) {
     uint32_t flags = (uint32_t)A0, id = (uint32_t)A2, size = (uint32_t)AN(5); uint64_t buf = AN(4);
-    char text[96];
-    if (flags & 0xC00) { set_last_error(317); RET(0); return; }   // FROM_HMODULE / FROM_STRING: not served
-    snprintf(text, sizeof text, id == 0 ? "The operation completed successfully.\r\n" : "Error %u.\r\n", id);
+    char text[256];
+    if (flags & 0x800) { set_last_error(317); RET(0); return; }   // FROM_HMODULE: no message tables
+    if (flags & 0x400) {   // FROM_STRING: the wide source string, its inserts left as they are
+        char *s = A1 ? w16_to_utf8(PTR(A1)) : NULL; snprintf(text, sizeof text, "%s", s ? s : ""); free(s);
+    } else snprintf(text, sizeof text, id == 0 ? "The operation completed successfully.\r\n" : "Error %u.\r\n", id);
     uint16_t *w = utf8_to_w16(text); size_t n = w16len(w);
     if (flags & 0x100) {   // FORMAT_MESSAGE_ALLOCATE_BUFFER: a LocalAlloc'd buffer through buffer
         extern void *rt_heap_alloc(size_t n, int zero);
@@ -362,11 +361,10 @@ void I_advapi32_dll_OpenProcessToken(CPU *c) { set_last_error(5); RET(0); }
 void I_advapi32_dll_LookupPrivilegeValueW(CPU *c) { set_last_error(1313); RET(0); }   // ERROR_NO_SUCH_PRIVILEGE
 void I_advapi32_dll_AdjustTokenPrivileges(CPU *c) { set_last_error(6); RET(0); }
 void I_advapi32_dll_AllocateLocallyUniqueId(CPU *c) { static _Atomic uint64_t next = 0x1000; wr64(A0, next++); RET(1); }
-void I_advapi32_dll_RegCreateKeyExW(CPU *c) { RET(5); }     // ERROR_ACCESS_DENIED: there is no registry to write
+     // ERROR_ACCESS_DENIED: there is no registry to write
 void I_advapi32_dll_RegSetValueExW(CPU *c) { RET(5); }
-void I_advapi32_dll_RegisterEventSourceW(CPU *c) { RET(0); }
 void I_advapi32_dll_DeregisterEventSource(CPU *c) { RET(1); }
-void I_advapi32_dll_ReportEventW(CPU *c) { RET(0); }
+void I_advapi32_dll_ReportEventW(CPU *c) { RET(1); }   // RegisterEventSourceW hands out a handle: the report "is written"
 
 // ---------------- version.dll: files carry no version resources here ----------------
 void I_version_dll_GetFileVersionInfoSizeW(CPU *c) { if (A1) wr32(A1, 0); set_last_error(1813); RET(0); }
@@ -545,8 +543,6 @@ void I_kernel32_dll_GetOverlappedResult(CPU *c);
 void I_kernel32_dll_GetOverlappedResultEx(CPU *c) { c->r9 = (uint32_t)A3 != 0; I_kernel32_dll_GetOverlappedResult(c); }   // (file, ovl, *bytes, ms, alertable)
 void I_kernel32_dll_GetFinalPathNameByHandleW(CPU *c) { set_last_error(50); RET(0); }
 void I_kernel32_dll_ReOpenFile(CPU *c) { set_last_error(50); RET(INVALID_HANDLE); }
-void I_kernel32_dll_CreatePipe(CPU *c) { set_last_error(50); RET(0); }
-void I_kernel32_dll_GetThreadContext(CPU *c) { set_last_error(50); RET(0); }
 // ReplaceFileW(replaced, replacement, backup, flags, ...): the replacement takes the replaced file's name
 void I_kernel32_dll_ReplaceFileW(CPU *c) {
     char *a = w16_to_utf8(PTR(A0)), *b = w16_to_utf8(PTR(A1));
@@ -620,8 +616,6 @@ void I_oleaut32_dll__10(CPU *c) { memcpy(PTR(A0), PTR(A1), 24); RET(0); }  // Va
 void I_oleaut32_dll__26(CPU *c) { RET(E_FAIL); }                           // SafeArrayPutElement
 void I_oleaut32_dll__411(CPU *c) { RET(0); }                               // SafeArrayCreateVector: no array
 
-// ---------------- user32: menus, dialogs, drawing, touch, raw input lists ----------------
-void I_user32_dll_SystemParametersInfoW(CPU *c) { set_last_error(87); RET(0); }
 void I_user32_dll_GetKeyboardLayoutList(CPU *c) { if ((int32_t)A0 > 0 && A1) wr64(A1, 0x04090409); RET(1); }   // US English
 void I_user32_dll_ActivateKeyboardLayout(CPU *c) { RET(0x04090409); }
 // EnumDisplayDevicesW(device, index, DISPLAY_DEVICEW*, flags): one adapter with one monitor, as EnumDisplayDevicesA.

@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include <stdatomic.h>
 // kernel32: process/startup, memory, strings, time, synchronization basics.
 #include "rt.h"
@@ -133,9 +134,16 @@ void *rt_heap_alloc(size_t n, int zero) {
     void *raw = zero ? calloc(1, n + HDR) : malloc(n + HDR);
     return raw ? hblock(raw, n) : NULL;
 }
+// A pointer that is no block's start is refused, as Windows' heap refuses it (LocalFree returns it) instead of
+// crashing: Unity frees CommandLineToArgvW's array past its first entry.
+#include <malloc/malloc.h>
 void rt_heap_free(void *p) {
     if (!p) return;
-    uint64_t *h = hhdr(p);
+    if (!malloc_size((char *)p - HDR) && !malloc_size(p)) {
+        static int n; if (n++ < 8) rt_log("[win32] free of %p, which is no heap block: ignored\n", p);
+        return;
+    }
+    uint64_t *h = malloc_size((char *)p - HDR) ? hhdr(p) : NULL;
     if (h) { h[1] = 0; free(h); } else free(p);   // a block not made here (runtime-allocated buffers)
 }
 size_t rt_heap_size(void *p) { uint64_t *h = hhdr(p); return h ? h[0] : malloc_size(p); }
@@ -252,15 +260,87 @@ void I_kernel32_dll_VirtualFree(CPU *c) {
 }
 void I_kernel32_dll_VirtualProtect(CPU *c) { if (A3) wr32(A3, 0x04); RET(1); }
 // VirtualQuery(addr, MEMORY_BASIC_INFORMATION*, size): BaseAddress +0, AllocationBase +8, AllocationProtect +16,
-// RegionSize +24, State +32, Protect +36, Type +40. Inside a tracked reservation: the rest of it, committed.
+// RegionSize +24, State +32, Protect +36, Type +40. Answered from what is really there, so that a garbage
+// collector walking the whole address space (Boehm registers the writable parts of every image as roots) visits
+// a few hundred regions and reads only memory that exists:
+//  - a reservation of VirtualAlloc: the rest of it, committed, read/write, private;
+//  - the executable's or a loaded translated DLL's image: the section at that address, MEM_IMAGE, with the
+//    section's protection (the headers read-only); what the DLL segment has around the loaded DLLs is reserved;
+//  - any other host mapping (mach_vm_region): committed and private, with its protection;
+//  - nothing mapped: free, up to the next mapping.
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#define MEM_COMMIT_ 0x1000
+#define MEM_FREE_ 0x10000
+#define MEM_RESERVE_ 0x2000
+static uint32_t page_protect(int r, int w, int x) {
+    if (!r && !w && !x) return 0x01;            // PAGE_NOACCESS
+    if (x) return w ? 0x40 : 0x20;              // PAGE_EXECUTE_READWRITE / PAGE_EXECUTE_READ
+    return w ? 0x04 : 0x02;                     // PAGE_READWRITE / PAGE_READONLY
+}
+static void mbi(uint64_t b, uint64_t base, uint64_t alloc, uint64_t size, uint32_t state, uint32_t prot, uint32_t type) {
+    memset(PTR(b), 0, 48);
+    wr64(b, base); wr64(b + 8, state == MEM_FREE_ ? 0 : alloc); wr32(b + 16, state == MEM_FREE_ ? 0 : 0x04);
+    wr64(b + 24, size); wr32(b + 32, state); wr32(b + 36, state == MEM_COMMIT_ ? prot : 0); wr32(b + 40, state == MEM_FREE_ ? 0 : type);
+}
+// an image (exe or translated DLL): 1 with *b filled when addr is inside [base, base + size)
+static int query_image(uint64_t b, uint64_t page, uint64_t base, uint64_t size, const GSection *sec, int nsec) {
+    if (page < base || page >= base + size) return 0;
+    uint64_t lo = base, hi = base + size; uint32_t prot = 0x02;   // headers / gaps between sections: read-only
+    for (int i = 0; i < nsec; i++) {
+        uint64_t s0 = sec[i].va & ~0xFFFull, s1 = (sec[i].va + sec[i].vsize + 0xFFF) & ~0xFFFull;
+        if (page >= s0 && page < s1) {
+            lo = s0; hi = s1; uint32_t f = sec[i].flags;
+            prot = page_protect(1, (f & 0x80000000u) != 0, (f & 0x20000000u) != 0);
+            break;
+        }
+        if (s0 > page && s0 < hi) hi = s0;                       // the gap before the next section
+        if (s1 <= page && s1 > lo) lo = s1;
+    }
+    mbi(b, page, base, hi - page, MEM_COMMIT_, prot, 0x1000000);   // MEM_IMAGE
+    (void)lo;
+    return 1;
+}
+const GModule *rt_module_index(int i);   // rt.c: the i-th registered translated DLL, loaded or not (NULL past the end)
 void I_kernel32_dll_VirtualQuery(CPU *c) {
-    uint64_t b = A1, page = A0 & ~0xFFFull; memset(PTR(b), 0, 48);
+    uint64_t b = A1, page = A0 & ~0xFFFull;
     pthread_mutex_lock(&vmu);
     Region *r = region_of(A0);
-    uint64_t base = r ? r->base : page, size = r ? r->base + r->size - page : 0x1000;
+    uint64_t rbase = r ? r->base : 0, rsize = r ? r->size : 0;
     pthread_mutex_unlock(&vmu);
-    wr64(b, page); wr64(b + 8, base); wr32(b + 16, 4);
-    wr64(b + 24, size); wr32(b + 32, MEM_COMMIT); wr32(b + 36, 4); wr32(b + 40, r ? 0x20000 : 0x1000000);   // MEM_PRIVATE / MEM_IMAGE
+    if (r) { mbi(b, page, rbase, rbase + rsize - page, MEM_COMMIT_, 0x04, 0x20000); RET(48); return; }
+    if (query_image(b, page, gimage_base, gimage_size, gsections, ngsections)) { RET(48); return; }
+    uint64_t next_mod = ~0ull;
+    for (int i = 0; ; i++) {
+        const GModule *m = rt_module_index(i);
+        if (!m) break;
+        if (rt_module_loaded(m) && query_image(b, page, m->base, m->size, m->sections, m->nsections)) { RET(48); return; }
+        if (rt_module_loaded(m) && m->base > page && m->base < next_mod) next_mod = m->base;
+    }
+    void rt_dll_segment_range(uint64_t *lo, uint64_t *hi);
+    uint64_t seg0, seg1; rt_dll_segment_range(&seg0, &seg1);
+    if (page >= seg0 && page < seg1) {   // the DLL segment, outside the loaded DLLs: reserved
+        uint64_t hi = next_mod < seg1 ? next_mod : seg1;
+        mbi(b, page, seg0, hi - page, MEM_RESERVE_, 0x01, 0x20000); RET(48); return;
+    }
+    mach_vm_address_t addr = page; mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+    kern_return_t kr = mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj);
+    uint64_t limit = 0x7FFFFFFF0000ull;
+    if (kr != KERN_SUCCESS || addr >= limit) {   // nothing mapped from here on
+        mbi(b, page, 0, (page < limit ? limit : page + 0x10000) - page, MEM_FREE_, 0, 0); RET(48); return;
+    }
+    if (addr > page) {   // a hole up to the next mapping (stopping at the DLL segment and the image, answered above)
+        uint64_t hi = addr;
+        if (seg0 > page && seg0 < hi) hi = seg0;
+        if (gimage_base > page && gimage_base < hi) hi = gimage_base;
+        mbi(b, page, 0, hi - page, MEM_FREE_, 0, 0); RET(48); return;
+    }
+    uint64_t end = addr + size;
+    if (seg0 > page && seg0 < end) end = seg0;
+    if (gimage_base > page && gimage_base < end) end = gimage_base;
+    int pr = info.protection;
+    mbi(b, page, addr, end - page, MEM_COMMIT_, page_protect(pr & VM_PROT_READ, pr & VM_PROT_WRITE, pr & VM_PROT_EXECUTE), 0x20000);
     RET(48);
 }
 void I_kernel32_dll_GetSystemInfo(CPU *c) {
@@ -713,6 +793,20 @@ static uint64_t pseudo_module(const char *name) {
     set_last_error(126);
     return 0;
 }
+// SetDllDirectory(path): a folder searched for DLLs after the application's (Unity points it at <game>_Data\\Plugins)
+static char dll_directory[1024];
+void I_kernel32_dll_SetDllDirectoryW(CPU *c) {
+    char *p = A0 ? w16_to_utf8(PTR(A0)) : NULL;
+    snprintf(dll_directory, sizeof dll_directory, "%s", p ? p : "");
+    for (char *q = dll_directory; *q; q++) if (*q == '/') *q = '\\';
+    size_t n = strlen(dll_directory); while (n && dll_directory[n - 1] == '\\') dll_directory[--n] = 0;
+    free(p); RET(1);
+}
+void I_kernel32_dll_SetDllDirectoryA(CPU *c) {
+    snprintf(dll_directory, sizeof dll_directory, "%s", A0 ? (const char *)PTR(A0) : "");
+    for (char *q = dll_directory; *q; q++) if (*q == '/') *q = '\\';
+    RET(1);
+}
 // Translated DLLs shipped with the game (gen_<name>/): mapped at their base on first LoadLibrary, then DllMain.
 static uint64_t real_module(CPU *c, const char *name, int load) {
     char b[128]; dll_base(name, b, sizeof b);
@@ -723,10 +817,19 @@ static uint64_t real_module(CPU *c, const char *name, int load) {
     char win[1024];
     int has_dir = strchr(name, '\\') || strchr(name, '/') || strchr(name, ':');
     const char *dot = strrchr(name, '.');
-    snprintf(win, sizeof win, "%s%s%s%s", has_dir ? "" : rt_exe_win_dir(), has_dir ? "" : "\\", name, dot && !strpbrk(dot, "\\/") ? "" : ".dll");
-    char *host = rt_module_file(m, win);
-    int ok = host && rt_load_module(m, host);
-    free(host);
+    const char *ext = dot && !strpbrk(dot, "\\/") ? "" : ".dll";
+    // a bare name: the application's folder, then the folder SetDllDirectory named (Windows' search order)
+    const char *dirs[2] = { rt_exe_win_dir(), dll_directory[0] ? dll_directory : NULL };
+    int ok = 0;
+    for (int k = 0; k < (has_dir ? 1 : 2) && !ok; k++) {
+        if (!has_dir && !dirs[k]) continue;
+        snprintf(win, sizeof win, "%s%s%s%s", has_dir ? "" : dirs[k], has_dir ? "" : "\\", name, ext);
+        for (char *p = win; *p; p++) if (*p == '/') *p = '\\';
+        char *host = rt_module_file(m, win);
+        struct stat st;
+        if (host && (k == (has_dir ? 0 : 1) || !dirs[1] || stat(host, &st) == 0)) ok = rt_load_module(m, host);
+        free(host);
+    }
     if (!ok) { set_last_error(126); return 0; }
     if (m->entry) {
         uint64_t a[3] = { m->base, 1, 0 };   // DllMain(hinst, DLL_PROCESS_ATTACH, NULL)
@@ -840,6 +943,16 @@ void I_kernel32_dll_RaiseException(CPU *c) {
         }
         return;   // handled: the game's __except block would ignore it
     }
+    // A C++ throw from a module that links the MSVC runtime statically (its own _CxxThrowException):
+    // EXCEPTION_RECORD arguments {magic 0x1993052x, object, ThrowInfo, image base}. The same dispatch as the
+    // imported _CxxThrowException (cxxeh.c), from this call's return address; it returns only if nothing catches.
+    if ((uint32_t)A0 == 0xE06D7363u && (uint32_t)A2 >= 3 && A3 && (uint32_t)(rd64(A3) - 0x19930520u) <= 2) {
+        void rt_cxx_throw(CPU *c, uint64_t obj, uint64_t ti);
+        rt_cxx_throw(c, rd64(A3 + 8), rd64(A3 + 16));
+        rt_log("[win32] C++ exception from 0x%llx not caught: terminating\n", (unsigned long long)rd64(c->rsp));
+        rt_backtrace(c);
+        abort();
+    }
     rt_log("[win32] RaiseException(code 0x%x, flags %u, %u args) from 0x%llx\n", (unsigned)A0, (unsigned)A1, (unsigned)A2, (unsigned long long)rd64(c->rsp));
     rt_backtrace(c);
     abort();
@@ -867,7 +980,15 @@ void I_kernel32_dll_InterlockedFlushSList(CPU *c) {
     uint64_t top = rd64(A0); wr64(A0, 0); wr16(A0 + 8, 0);
     pthread_mutex_unlock(&slist_mu); RET(top);
 }
-void I_kernel32_dll_RtlCaptureContext(CPU *c) { memset(PTR(A0), 0, 0x4d0); }
+// The caller's registers as the CPU struct has them at this call (a collector pushes them as roots).
+void I_kernel32_dll_RtlCaptureContext(CPU *c) {
+    memset(PTR(A0), 0, 0x4d0);
+    const uint64_t *g = &c->rax;
+    for (int i = 0; i < 16; i++) wr64(A0 + 0x78 + 8 * i, g[i]);
+    wr64(A0 + 0x98, c->rsp + 8);    // as the caller sees it, after the return
+    wr64(A0 + 0xF8, rd64(c->rsp));  // Rip: the return address
+    wr32(A0 + 0x30, 0x10000Bu);     // CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT (AMD64)
+}
 void I_kernel32_dll_RtlLookupFunctionEntry(CPU *c) { if (A1) wr64(A1, gimage_base); RET(0); }
 void I_kernel32_dll_RtlVirtualUnwind(CPU *c) { RET(0); }
 
