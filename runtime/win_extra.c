@@ -673,3 +673,31 @@ void I_ws2_32_dll__53(CPU *c) { set_last_error(11001); RET(0); }   // getprotoby
 void I_wsock32_dll__51(CPU *c) { set_last_error(11001); RET(0); }
 void I_wsock32_dll__103(CPU *c) { set_last_error(WSAEOPNOTSUPP); RET(0); }   // WSAAsyncGetHostByName
 void I_wsock32_dll__108(CPU *c) { RET(0); }                                  // WSACancelAsyncRequest
+
+// ---------------- DXVK (d3d11.dll and dxgi.dll, built with MinGW) ----------------
+// Kernel-mode display (D3DKMT*) and display configuration calls serve DXVK's shared resources, HDR and monitor
+// names: unavailable, as on a Windows driver without them, and DXVK goes without.
+#define STATUS_NOT_SUPPORTED 0xC00000BBu
+#define D3DKMT(name) void I_gdi32_dll_D3DKMT##name(CPU *c) { RET(STATUS_NOT_SUPPORTED); }
+D3DKMT(CloseAdapter) D3DKMT(CreateDCFromMemory) D3DKMT(CreateDevice) D3DKMT(CreateKeyedMutex2) D3DKMT(DestroyAllocation)
+D3DKMT(DestroyDCFromMemory) D3DKMT(DestroyDevice) D3DKMT(DestroyKeyedMutex) D3DKMT(DestroySynchronizationObject)
+D3DKMT(Escape) D3DKMT(OpenAdapterFromLuid) D3DKMT(OpenKeyedMutex) D3DKMT(OpenResource2) D3DKMT(OpenResourceFromNtHandle)
+D3DKMT(OpenSyncObjectFromNtHandle) D3DKMT(OpenSynchronizationObject) D3DKMT(QueryResourceInfo)
+D3DKMT(QueryResourceInfoFromNtHandle) D3DKMT(ShareObjects)
+void I_user32_dll_GetDisplayConfigBufferSizes(CPU *c) { if (A1) wr32(A1, 0); if (A2) wr32(A2, 0); RET(50); }   // ERROR_NOT_SUPPORTED
+void I_user32_dll_QueryDisplayConfig(CPU *c) { RET(50); }
+void I_user32_dll_DisplayConfigGetDeviceInfo(CPU *c) { RET(50); }
+// device enumeration (DXVK reads the GPU's driver key for its version): no device information set
+void I_setupapi_dll_SetupDiGetClassDevsW(CPU *c) { set_last_error(13); RET((uint64_t)-1); }
+void I_setupapi_dll_SetupDiOpenDevRegKey(CPU *c) { set_last_error(13); RET((uint64_t)-1); }
+void I_kernel32_dll_DeviceIoControl(CPU *c) { set_last_error(50); RET(0); }
+void I_kernel32_dll_ProcessIdToSessionId(CPU *c) { if (A1) wr32(A1, 1); RET(1); }
+void I_kernel32_dll_SetProcessAffinityMask(CPU *c) { RET(1); }
+void I_kernel32_dll_SetThreadContext(CPU *c) { set_last_error(50); RET(0); }
+// RtlUnwindEx: MinGW's C++ exceptions unwind through it (libgcc's SEH personality); not supported yet
+void I_kernel32_dll_RtlUnwindEx(CPU *c) { rt_log("[win32] RtlUnwindEx: a MinGW C++ exception (not supported)\n"); rt_backtrace(c); abort(); }
+void I_advapi32_dll_AllocateLocallyUniqueId(CPU *c) {
+    static _Atomic uint64_t next = 0x10000;
+    uint64_t v = atomic_fetch_add(&next, 1); wr32(A0, (uint32_t)v); wr32(A0 + 4, (uint32_t)(v >> 32)); RET(1);
+}
+void I_advapi32_dll_RegNotifyChangeKeyValue(CPU *c) { RET(0); }   // never signalled: the keys do not change

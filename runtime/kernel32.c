@@ -795,6 +795,13 @@ void I_kernel32_dll_GetModuleHandleExW(CPU *c) {
     if (A2) wr64(A2, h);
     RET(h != 0);
 }
+void I_kernel32_dll_GetModuleHandleExA(CPU *c) {
+    uint64_t h = gimage_base;
+    if (A0 & 4) { const GModule *m = rt_module_at(A1); if (m) h = m->base; }   // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+    else if (A1) h = module_handle(c, PTR(A1));
+    if (A2) wr64(A2, h);
+    RET(h != 0);
+}
 void I_kernel32_dll_FreeLibrary(CPU *c) { RET(1); }
 static void chroma_stub(CPU *c) { RET(0); }   // FALSE / RZRESULT 0 / NULL, depending on the export
 void I_kernel32_dll_GetProcAddress(CPU *c) {

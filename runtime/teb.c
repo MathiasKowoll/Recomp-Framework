@@ -36,6 +36,11 @@ void teb_init(CPU *c) {
     if (!peb) {
         peb = calloc(1, 0x1000);
         wr64(G(peb) + 0x10, gimage_base);   // ImageBaseAddress
+        // ProcessParameters (RTL_USER_PROCESS_PARAMETERS): MSVC's CRT reads its Flags when it starts a thread
+        // (_beginthreadex asks whether to initialize WinRT); empty strings, Flags = NORMALIZED
+        uint64_t pp = G(calloc(1, 0x400));
+        wr32(pp + 0, 0x400); wr32(pp + 4, 0x400); wr32(pp + 8, 1);
+        wr64(G(peb) + 0x20, pp);
     }
     wr64(G(peb) + 0x30, g_process_heap);
     uint8_t *teb = calloc(1, TEB_SIZE);

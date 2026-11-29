@@ -641,3 +641,27 @@ API(filesystem, _findclose) {
 }
 // The UCRT exports _fdopen from the math API set too (api-ms-win-crt-math), and some games import it from there
 API(math, _fdopen) { I_api_ms_win_crt_stdio_l1_1_0_dll__fdopen(c); }
+
+// ---------------- what MinGW-built DLLs (DXVK) import on top ----------------
+// _fstat64(fd, struct _stat64 *): the layout of _stat64 above; CRT descriptors are host descriptors
+API(filesystem, _fstat64) {
+    struct stat st;
+    if (fstat((int)A0, &st)) { ucrt_set_errno(ucrt_errno_from_host(errno)); RET((uint32_t)-1); return; }
+    uint64_t b = A1; memset(PTR(b), 0, 56);
+    wr16(b + 6, ms_mode(&st)); wr16(b + 8, (uint16_t)st.st_nlink); wr64(b + 24, (uint64_t)st.st_size);
+    wr64(b + 32, (uint64_t)st.st_atimespec.tv_sec); wr64(b + 40, (uint64_t)st.st_mtimespec.tv_sec); wr64(b + 48, (uint64_t)st.st_ctimespec.tv_sec);
+    RET(0);
+}
+API(filesystem, _lock_file) { GFile *g = gf(A0); if (g && g->f) flockfile(g->f); }
+API(filesystem, _unlock_file) { GFile *g = gf(A0); if (g && g->f) funlockfile(g->f); }
+API(stdio, putc) { I_api_ms_win_crt_stdio_l1_1_0_dll_fputc(c); }
+// wide characters in the "C" locale: one byte each (as wcrtomb does)
+API(stdio, fputwc) {
+    GFile *g = gf(A1); uint16_t wc = (uint16_t)A0; if (!g || wc > 255) { RET(0xFFFF); return; }
+    char ch = (char)wc;
+    if (g->std > 1) std_write(g, &ch, 1); else if (fputc(ch, g->f) < 0) { RET(0xFFFF); return; }
+    RET(wc);
+}
+API(stdio, putwc) { I_api_ms_win_crt_stdio_l1_1_0_dll_fputwc(c); }
+API(stdio, getwc) { GFile *g = gf(A0); int ch = g && g->f ? fgetc(g->f) : -1; RET(ch < 0 ? 0xFFFF : (uint32_t)ch); }
+API(stdio, ungetwc) { GFile *g = gf(A1); RET((uint16_t)A0 > 255 || !g || !g->f || ungetc((int)A0, g->f) < 0 ? 0xFFFF : (uint16_t)A0); }
