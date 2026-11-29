@@ -211,6 +211,53 @@ void I_kernel32_dll_RegisterWaitForSingleObject(CPU *c) {
 void I_kernel32_dll_UnregisterWait(CPU *c) { if (A0) atomic_store(&((PoolWait *)PTR(A0))->stop, 1); RET(1); }
 void I_kernel32_dll_UnregisterWaitEx(CPU *c) { if (A0) atomic_store(&((PoolWait *)PTR(A0))->stop, 1); RET(1); }
 
+// ---- thread pool work: CreateThreadpoolWork(callback, context, environment) ----
+// One host thread per work object runs callback(instance, context, work) once per SubmitThreadpoolWork, in order
+// (Windows may run them in parallel; nothing seen so far relies on that). WaitForThreadpoolWorkCallbacks waits
+// until the submitted calls are done (or drops the ones not started when asked to cancel).
+typedef struct { pthread_mutex_t mu; pthread_cond_t cv; uint64_t cb, ctx; int pending, running, closed; } PoolWork;
+static void *pool_work_main(void *p) {
+    PoolWork *w = p; CPU *cpu = callback_cpu();
+    pthread_mutex_lock(&w->mu);
+    for (;;) {
+        while (!w->pending && !w->closed) pthread_cond_wait(&w->cv, &w->mu);
+        if (!w->pending && w->closed) break;
+        w->pending--; w->running = 1;
+        pthread_mutex_unlock(&w->mu);
+        uint64_t a[3] = { 0, w->ctx, G(w) };
+        guest_call(cpu, w->cb, 3, a);
+        pthread_mutex_lock(&w->mu);
+        w->running = 0; pthread_cond_broadcast(&w->cv);
+    }
+    pthread_mutex_unlock(&w->mu);
+    pthread_mutex_destroy(&w->mu); pthread_cond_destroy(&w->cv); free(w);
+    return NULL;
+}
+void I_kernel32_dll_CreateThreadpoolWork(CPU *c) {
+    PoolWork *w = calloc(1, sizeof *w);
+    pthread_mutex_init(&w->mu, NULL); pthread_cond_init(&w->cv, NULL);
+    w->cb = A0; w->ctx = A1;
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 8u << 20);
+    if (pthread_create(&t, &at, pool_work_main, w)) { free(w); set_last_error(8); RET(0); return; }
+    RET(G(w));
+}
+void I_kernel32_dll_SubmitThreadpoolWork(CPU *c) {
+    PoolWork *w = PTR(A0); if (!w) return;
+    pthread_mutex_lock(&w->mu); w->pending++; pthread_cond_broadcast(&w->cv); pthread_mutex_unlock(&w->mu);
+}
+void I_kernel32_dll_WaitForThreadpoolWorkCallbacks(CPU *c) {   // (work, cancelPending)
+    PoolWork *w = PTR(A0); if (!w) return;
+    pthread_mutex_lock(&w->mu);
+    if ((uint32_t)A1) w->pending = 0;
+    while (w->pending || w->running) pthread_cond_wait(&w->cv, &w->mu);
+    pthread_mutex_unlock(&w->mu);
+}
+void I_kernel32_dll_CloseThreadpoolWork(CPU *c) {   // the object goes once its submitted calls are done
+    PoolWork *w = PTR(A0); if (!w) return;
+    pthread_mutex_lock(&w->mu); w->closed = 1; pthread_cond_broadcast(&w->cv); pthread_mutex_unlock(&w->mu);
+}
+
 // ---- timer queues: CreateTimerQueueTimer(*timer, queue, callback, param, due, period, flags) ----
 // One host thread per timer: callback(param, TRUE) after `due` ms, then every `period` ms (0: once).
 typedef struct { pthread_mutex_t mu; pthread_cond_t cv; uint64_t cb, param; uint32_t due, period; int stop, changed; } QTimer;
