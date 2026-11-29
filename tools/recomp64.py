@@ -1316,6 +1316,7 @@ class FuncGen:
             e("{ double a = ST(0), b = %s; if (a != a || b != b) { zf = cf = 1; pr = 0; } else { zf = a == b; cf = a < b; pr = 1; } of = sf = 0;%s }"
               % (st(ops[1]) if len(ops) > 1 else "ST(1)", " FPOP(c);" if m.endswith("p") else "")); return True
         if m == "fstp" and not ops: e("FPOP(c);"); return True
+        if m == "ffree": return True   # the x87 stack is kept as doubles with a top index: no tags to mark empty
         raise Unsupported(m)
 
 
@@ -1404,13 +1405,22 @@ class Translator:
                 fi = pe.base + u32s("<I", hd)[0]
                 magic, maxst, umap, ntry, tmap = u32s("<IiIII", fi)
             except KeyError: continue
-            if not (0x19930520 <= magic <= 0x19930522) or not (0 < ntry < 100000): continue
+            if not (0x19930520 <= magic <= 0x19930522): continue
+            # the unwind map's actions (destructor funclets) are called by the runtime: function starts too. Small
+            # ones (lea rcx, [rdx + n] ; jmp dtor) have no .pdata entry of their own.
+            if 0 < maxst < 100000 and umap:
+                for k in range(maxst):
+                    try: tostate, action = u32s("<iI", pe.base + umap + 8 * k)
+                    except KeyError: break
+                    if action and pe.is_code(pe.base + action): starts.add(pe.base + action)
+            if not (0 < ntry < 100000): continue
             self.eh_sites.add(s)
             for t in range(ntry):
                 lo, hi, ch, nc, hs = u32s("<iiiII", pe.base + tmap + 20 * t)
                 for k in range(min(nc, 1000)):
                     adj, pt, disp, haddr, dframe = u32s("<IIiII", pe.base + hs + 20 * k)
                     fa = pe.base + haddr
+                    if pe.is_code(fa): starts.add(fa)   # the catch block is called by the runtime
                     if fa not in pe.pdata: continue
                     fe = pe.pdata[fa][0]
                     for (a, sz, mn, opst) in lite.disasm_lite(code[fa - pe.text_lo:fe - pe.text_lo], fa):
@@ -1490,6 +1500,7 @@ class Translator:
                     if cases and (mn == "nop" or (table is not None and x >= table)):
                         ended = True; break   # padding, or the jump table (data) after the case blocks
                     a = x + sz
+                    if a > t: break           # this instruction runs across t
                     tm = JTAB_LOAD.search(opst) if mn in ("mov", "movsxd") else None
                     if tm: table = pe.base + int(tm.group(1), 16)
                     if mn.startswith(TERM):
