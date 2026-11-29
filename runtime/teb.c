@@ -23,7 +23,8 @@ static pthread_mutex_t modtls_mu = PTHREAD_MUTEX_INITIALIZER;
 static void tls_add_thread(uint64_t *arr);
 
 CPU *rt_cur(void) { return cur; }
-void rt_set_cur(CPU *c) { cur = c; }
+void rt_note_thread(CPU *c);   // rt.c: the watchdog's list of host threads
+void rt_set_cur(CPU *c) { cur = c; rt_note_thread(c); }
 uint32_t rt_thread_id(void) { return cur ? rd32(cur->gsbase + TEB_TID) : 0; }
 
 void set_last_error(uint32_t e) { if (cur) wr32(cur->gsbase + TEB_LASTERROR, e); }

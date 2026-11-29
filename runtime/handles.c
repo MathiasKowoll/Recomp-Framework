@@ -9,6 +9,7 @@
 #include <time.h>
 #include <errno.h>
 #include <mach/mach_time.h>
+#include <mach/mach.h>
 
 static pthread_mutex_t hmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t hcv = PTHREAD_COND_INITIALIZER;
@@ -377,10 +378,20 @@ void I_kernel32_dll_GetCurrentProcessorNumber(CPU *c) { RET(0); }
 
 // ---------------- threads ----------------
 typedef struct { CPU *cpu; uint64_t start, param; HObj *obj; uint64_t handle; } ThreadStart;
+// What SuspendThread, ResumeThread and GetThreadContext need of a running thread (HObj.data of a thread object):
+// its host thread and its guest CPU. Filled by the thread itself when it starts or first asks for its own handle.
+typedef struct { pthread_t pt; mach_port_t port; CPU *cpu; volatile int susp; } ThreadInfo;
+static void thread_info_set(HObj *o, CPU *cpu) {
+    if (!o || o->data) return;
+    ThreadInfo *ti = calloc(1, sizeof *ti);
+    ti->pt = pthread_self(); ti->port = pthread_mach_thread_np(ti->pt); ti->cpu = cpu;
+    __atomic_store_n(&o->data, ti, __ATOMIC_RELEASE);
+}
 static void *thread_main(void *p) {
     ThreadStart *ts = p;
     rt_thread_signals();
     rt_set_cur(ts->cpu);
+    thread_info_set(ts->obj, ts->cpu);
     h_lock(); while (ts->obj->suspended) pthread_cond_wait(&hcv, &hmu); h_unlock();
     uint64_t a[1] = { ts->param };
     uint64_t r = guest_call(ts->cpu, ts->start, 1, a);
@@ -389,7 +400,7 @@ static void *thread_main(void *p) {
 }
 static __thread uint64_t self_handle;
 uint64_t thread_self_handle(void) {
-    if (!self_handle) { HObj *o = h_alloc(HT_THREAD); o->tid = rt_thread_id(); self_handle = h_new(o); }
+    if (!self_handle) { HObj *o = h_alloc(HT_THREAD); o->tid = rt_thread_id(); thread_info_set(o, rt_cur()); self_handle = h_new(o); }
     return self_handle;
 }
 // CreateThread(sec, stack, start, param, flags, *tid)
@@ -422,11 +433,73 @@ void I_kernel32_dll_OpenThread(CPU *c) {
     if (!h) set_last_error(87);
     RET(h);
 }
+// SuspendThread really stops a running thread: a garbage collector (IL2CPP's Boehm) stops every thread, reads its
+// registers with GetThreadContext and scans its stack. None of the three takes a lock or allocates: a stopped
+// thread may hold the handle mutex or the allocator's. A thread created suspended that has not started yet keeps
+// the older meaning (ResumeThread lets it start).
+static ThreadInfo *thread_info_of(uint64_t h) {
+    HObj *o = h_get(h == ~1ull ? thread_self_handle() : h);
+    return o && o->type == HT_THREAD ? __atomic_load_n((ThreadInfo **)&o->data, __ATOMIC_ACQUIRE) : NULL;
+}
 void I_kernel32_dll_ResumeThread(CPU *c) {
+    ThreadInfo *ti = thread_info_of(A0);
+    if (ti && ti->susp > 0) {
+        int prev = __atomic_fetch_sub(&ti->susp, 1, __ATOMIC_SEQ_CST);
+        thread_resume(ti->port);
+        RET(prev); return;
+    }
     h_lock(); HObj *o = h_get(A0); uint32_t prev = o ? o->suspended : 0; if (o) o->suspended = 0; h_signal_all(); h_unlock();
     RET(prev);
 }
-void I_kernel32_dll_SuspendThread(CPU *c) { RET(0); }
+void I_kernel32_dll_SuspendThread(CPU *c) {
+    ThreadInfo *ti = thread_info_of(A0);
+    if (!ti) { HObj *o = h_get(A0); RET(o && o->type == HT_THREAD ? o->suspended : 0); return; }
+    if (pthread_equal(ti->pt, pthread_self())) { RET(0); return; }   // a thread does not stop itself here
+    if (thread_suspend(ti->port) != KERN_SUCCESS) { set_last_error(5); RET(0xFFFFFFFFu); return; }
+    RET(__atomic_fetch_add(&ti->susp, 1, __ATOMIC_SEQ_CST));
+}
+// CONTEXT (x64): ContextFlags at 0x30, Rax..R15 from 0x78 in the CPU struct's order, Rip at 0xF8.
+static void context_from_cpu(uint64_t ctx, const CPU *cpu) {
+    const uint64_t *g = &cpu->rax;
+    for (int i = 0; i < 16; i++) wr64(ctx + 0x78 + 8 * i, g[i]);
+    wr32(ctx + 0x34, cpu->mxcsr);
+}
+// The guest registers of translated code live in C locals between calls: of a stopped thread, the CPU struct has
+// them as they were at its last call, and the values its current function has in hand are in the host's
+// registers and on the host stack. So the context is the CPU struct's registers, and its Rsp points below the
+// guest stack pointer, where the host registers and the used part of the host stack have been copied: a collector
+// that scans from Rsp up to the stack base sees all of it. The copy starts 16 KB below the recorded guest rsp,
+// clear of the frame the current function may have opened since (a frame of 4 KB or more probes with __chkstk,
+// a call, which records rsp).
+#include <mach/mach.h>
+static void context_of_stopped(uint64_t ctx, ThreadInfo *ti) {
+    CPU *cpu = ti->cpu;
+    context_from_cpu(ctx, cpu);
+    arm_thread_state64_t st; mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(ti->port, ARM_THREAD_STATE64, (thread_state_t)&st, &n) != KERN_SUCCESS) return;
+    uint64_t hsp = arm_thread_state64_get_sp(st) & ~15ull;
+    uint64_t hhi = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(ti->pt);
+    uint64_t used = hhi > hsp ? hhi - hsp : 0;
+    uint64_t top = ((cpu->rsp < cpu->stack_hi ? cpu->rsp : cpu->stack_hi) - 0x4000) & ~15ull;
+    uint64_t room = top > cpu->stack_lo + 0x1000 ? top - (cpu->stack_lo + 0x1000) : 0;
+    uint64_t regs = sizeof st.__x + 3 * 8;
+    if (room < regs) return;
+    if (used > room - regs) used = (room - regs) & ~15ull;   // the innermost frames are the ones kept
+    uint64_t lo = (top - used - regs) & ~15ull;
+    memcpy(PTR(lo), st.__x, sizeof st.__x);
+    wr64(lo + sizeof st.__x, arm_thread_state64_get_fp(st));
+    wr64(lo + sizeof st.__x + 8, arm_thread_state64_get_lr(st));
+    wr64(lo + sizeof st.__x + 16, hsp);
+    if (used) memcpy(PTR(lo + regs), PTR(hsp), used);
+    wr64(ctx + 0x98, lo);   // Rsp
+}
+void I_kernel32_dll_GetThreadContext(CPU *c) {
+    ThreadInfo *ti = thread_info_of(A0);
+    if (!ti || pthread_equal(ti->pt, pthread_self())) { context_from_cpu(A1, c); RET(1); return; }
+    if (ti->susp <= 0) { context_from_cpu(A1, ti->cpu); RET(1); return; }   // running: what the CPU struct has
+    context_of_stopped(A1, ti);
+    RET(1);
+}
 void I_kernel32_dll_GetExitCodeThread(CPU *c) {
     h_lock(); HObj *o = h_get(A0); if (A1) wr32(A1, o && o->state ? o->exit_code : 259); h_unlock(); RET(o != NULL);
 }

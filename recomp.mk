@@ -80,7 +80,7 @@ $(BUILD)/libgame.a: $(GEN_OBJ)
 # ---- runtime ----
 FW_RT_C = rt.c teb.c kernel32.c handles.c files.c vulkan.c display.c window.c bcrypt.c input.c xaudio2.c pdh.c \
           system.c dinput.c sockets.c wasapi.c fiber.c user32.c steam.c native.c spvfix.c setjmp.c xreverb.c \
-          ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c
+          ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c win_extra.c
 FW_RT_M = cocoa.m winhttp.m gamepad.m gpucapture.m opengl.m
 RT_OBJ  = $(patsubst %.c,$(BUILD)/fw/%.o,$(FW_RT_C)) $(patsubst %.m,$(BUILD)/fw/%.o,$(FW_RT_M))
 GAME_OBJ = $(patsubst %.c,$(BUILD)/game/%.o,$(GAME_SRC))
@@ -141,7 +141,7 @@ clean:
 # ---- extra translated DLLs (game DLLs that contain code) ----
 # $(call MODULE_RULES,name,dll,dir,extra translator options,extra cflags) defines `gen-<name>` and
 # $(BUILD)/lib<name>.a; add the library to EXTRA_LIBS_FORCE. DLLs are translated rebased (--rebase <hex>) into
-# the DLL range at 0x160000000-0x164000000: their usual preferred base, 0x180000000, is where arm64 macOS maps
+# the DLL range at 0x160000000-0x170000000: their usual preferred base, 0x180000000, is where arm64 macOS maps
 # its shared cache. Example:
 #   $(eval $(call MODULE_RULES,bink2w64,orig_bink.dll,gen_bink,--rebase 162000000 --no-abi-trim,-DRT_TSO=0))
 #   EXTRA_LIBS_FORCE += $(BUILD)/libbink2w64.a

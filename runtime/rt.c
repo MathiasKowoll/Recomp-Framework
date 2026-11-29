@@ -142,7 +142,7 @@ void rt_backtrace(CPU *c) {
     int n = 0;
     for (uint64_t p = c->rsp; p < c->stack_hi && p < c->rsp + 0x2000 && n < 16; p += 8) {
         uint64_t v = rd64(p);
-        if (v >= gimage_base + 0x1000 && v < gimage_base + 0x1fc3000) { rt_log(" %llx", (unsigned long long)v); n++; }
+        if ((v >= gimage_base + 0x1000 && v < gimage_base + gimage_size) || rt_module_at(v)) { rt_log(" %llx", (unsigned long long)v); n++; }
     }
     rt_log("\n");
 }
@@ -261,8 +261,8 @@ void rt_load_image(const char *path) {
 // 64-bit DLL base: on arm64 that is where the system's shared cache maps, and on macOS 26.7 a segment there
 // keeps the cache from loading at all. DLLs are translated rebased into this range (--rebase).
 #define DLL_SEGMENT_BASE 0x160000000ull
-#define DLL_SEGMENT_SIZE 0x4000000ull
-__asm__(".zerofill __GUESTDLL,__images,_rt_dll_segment," "0x4000000" ",14");
+#define DLL_SEGMENT_SIZE 0x10000000ull   // 256 MB: a Unity IL2CPP game brings UnityPlayer (24 MB) and GameAssembly (77 MB)
+__asm__(".zerofill __GUESTDLL,__images,_rt_dll_segment," "0x10000000" ",14");
 extern char rt_dll_segment[];
 const GModule *rt_find_module(const char *base_name) {
     for (int i = 0; i < nmodules; i++) if (!strcmp(modules[i]->name, base_name)) return modules[i];
@@ -272,6 +272,8 @@ const GModule *rt_module_at(uint64_t a) {   // the loaded DLL containing address
     for (int i = 0; i < nmodules; i++) if (module_loaded[i] && a >= modules[i]->base && a < modules[i]->base + modules[i]->size) return modules[i];
     return NULL;
 }
+void rt_dll_segment_range(uint64_t *lo, uint64_t *hi) { *lo = DLL_SEGMENT_BASE; *hi = DLL_SEGMENT_BASE + DLL_SEGMENT_SIZE; }
+const GModule *rt_module_index(int i) { return i >= 0 && i < nmodules ? modules[i] : NULL; }
 int rt_module_loaded(const GModule *m) { for (int i = 0; i < nmodules; i++) if (modules[i] == m) return module_loaded[i]; return 0; }
 // Map a DLL at its preferred base from its host file, bind its imports. 0 on failure. DllMain is the caller's job.
 int rt_load_module(const GModule *m, const char *host_path) {
@@ -405,6 +407,17 @@ static void crash(int sig, siginfo_t *si, void *uc) {
     if (dladdr((void *)pc, &di) && di.dli_sname) rt_log("[rt] native pc in %s+0x%llx\n", di.dli_sname, (unsigned long long)(pc - (uint64_t)di.dli_saddr));
     if (dladdr((void *)lr, &di) && di.dli_sname) rt_log("[rt] native lr in %s+0x%llx\n", di.dli_sname, (unsigned long long)(lr - (uint64_t)di.dli_saddr));
     rt_log("[rt] signal %d at address %p (guest function 0x%llx)\n", sig, si->si_addr, c ? (unsigned long long)c->fn : 0ull);
+    // the native frames: the frame-pointer chain from the faulting frame (translated functions are named F_<addr>)
+    rt_log("  native frames:");
+    uint64_t fp = u->uc_mcontext->__ss.__fp;
+    for (int i = 0; i < 24 && fp && !(fp & 15); i++) {
+        uint64_t ret = ((uint64_t *)fp)[1], next = ((uint64_t *)fp)[0];
+        if (dladdr((void *)ret, &di) && di.dli_sname) rt_log(" %s+0x%llx", di.dli_sname, (unsigned long long)(ret - (uint64_t)di.dli_saddr));
+        else rt_log(" %llx", (unsigned long long)ret);
+        if (next <= fp) break;
+        fp = next;
+    }
+    rt_log("\n");
     if (c) {
         rt_log("  rax=%llx rcx=%llx rdx=%llx rbx=%llx rsp=%llx rbp=%llx rsi=%llx rdi=%llx\n  r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n",
                (unsigned long long)c->rax, (unsigned long long)c->rcx, (unsigned long long)c->rdx, (unsigned long long)c->rbx,
@@ -427,7 +440,7 @@ void rt_init(void) {
     struct sigaction sa; memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = crash; sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
-    sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL); sigaction(SIGTRAP, &sa, NULL);   // SIGTRAP: brk (__builtin_trap)
 }
 
 // The translated code needs the guest image at 0x140000000. With ASLR the host binary can land
@@ -454,11 +467,34 @@ void rt_reexec_fixed_layout(char **argv) {
 // ---------------- watchdog (RT_WATCHDOG=seconds): periodic dump of what every guest thread is doing ----------------
 // Reads other threads' CPU state without stopping them (racy, for debugging only).
 void h_describe_waits(uint32_t tid, char *out, size_t n);   // handles.c
+// The host thread each CPU runs on, for the watchdog's native stacks: it sends SIGUSR2, and the thread logs
+// its own frame-pointer chain (translated functions are named F_<address>).
+static pthread_t cpu_thread[MAXCPU];
+void rt_note_thread(CPU *c) {
+    for (int i = 0; i < ncpus && i < MAXCPU; i++) if (all_cpus[i] == c) { cpu_thread[i] = pthread_self(); return; }
+}
+static void native_stack(int sig, siginfo_t *si, void *uc) {
+    (void)sig; (void)si;
+    ucontext_t *u = uc; CPU *c = rt_cur(); Dl_info di; char line[2048]; int n = 0;
+    n += snprintf(line + n, sizeof line - n, "[watchdog]   tid %u native:", c ? rd32(c->gsbase + 0x48) : 0);
+    uint64_t pc = u->uc_mcontext->__ss.__pc, fp = u->uc_mcontext->__ss.__fp;
+    if (dladdr((void *)pc, &di) && di.dli_sname) n += snprintf(line + n, sizeof line - n, " %s+0x%llx", di.dli_sname, (unsigned long long)(pc - (uint64_t)di.dli_saddr));
+    for (int i = 0; i < 20 && fp && !(fp & 15) && n < (int)sizeof line - 80; i++) {
+        uint64_t ret = ((uint64_t *)fp)[1], next = ((uint64_t *)fp)[0];
+        if (dladdr((void *)ret, &di) && di.dli_sname) n += snprintf(line + n, sizeof line - n, " %s+0x%llx", di.dli_sname, (unsigned long long)(ret - (uint64_t)di.dli_saddr));
+        if (next <= fp) break;
+        fp = next;
+    }
+    rt_log("%s\n", line);
+}
 static void *watchdog(void *p) {
     int secs = (int)(intptr_t)p;
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = native_stack; sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigaction(SIGUSR2, &sa, NULL);
     for (;;) {
         sleep(secs);
         rt_log("[watchdog] ---- %d CPUs ----\n", ncpus);
+        for (int i = 0; i < ncpus && i < MAXCPU; i++) if (cpu_thread[i]) { pthread_kill(cpu_thread[i], SIGUSR2); usleep(20000); }
         for (int i = 0; i < ncpus && i < MAXCPU; i++) {
             CPU *c = all_cpus[i];
             if (!c || !c->gsbase) continue;
@@ -468,7 +504,7 @@ static void *watchdog(void *p) {
             int k = 0;
             for (uint64_t q = c->rsp; q >= c->stack_lo && q < c->stack_hi && q < c->rsp + 0x1000 && k < 8; q += 8) {
                 uint64_t v = rd64(q);
-                if (v >= gimage_base + 0x1000 && v < gimage_base + gimage_size) { rt_log(" %llx", (unsigned long long)v); k++; }
+                if ((v >= gimage_base + 0x1000 && v < gimage_base + gimage_size) || rt_module_at(v)) { rt_log(" %llx", (unsigned long long)v); k++; }
             }
             rt_log("\n");
         }

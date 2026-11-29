@@ -130,6 +130,7 @@ void I_shell32_dll_SHGetKnownFolderPath(CPU *c) {
         { 0xFDD39AD0u, "C:\\users\\Player\\Documents" },             // FOLDERID_Documents
         { 0xF1B32785u, "C:\\users\\Player\\AppData\\Local" },        // FOLDERID_LocalAppData
         { 0x3EB685DBu, "C:\\users\\Player\\AppData\\Roaming" },      // FOLDERID_RoamingAppData
+        { 0xA520A1A4u, "C:\\users\\Player\\AppData\\LocalLow" },     // FOLDERID_LocalAppDataLow (Unity's persistentDataPath)
         { 0x62AB5D82u, "C:\\ProgramData" },                          // FOLDERID_ProgramData
         { 0x5E6C858Fu, "C:\\users\\Player" },                        // FOLDERID_Profile
     };
