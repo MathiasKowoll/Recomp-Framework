@@ -8,6 +8,7 @@
 #include "handles.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <pthread.h>
+#include <math.h>
 
 #define S_OK 0
 #define S_FALSE 1
@@ -72,6 +73,7 @@ static float sample(const uint8_t *p, uint32_t ch) {
     if (cl.bits == 32) { int32_t v; memcpy(&v, p + 4 * ch, 4); return v / 2147483648.0f; }
     return 0;
 }
+static float peak;
 static void push_frames(const uint8_t *src, uint32_t n, int silent) {
     uint64_t w = cl.wpos;
     for (uint32_t i = 0; i < n; i++) {
@@ -88,8 +90,12 @@ static void push_frames(const uint8_t *src, uint32_t n, int silent) {
         }
         uint64_t j = (w + i) % MAXFRAMES;
         cl.ring[2 * j] = l; cl.ring[2 * j + 1] = r;
+        float a = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r); if (a > peak) peak = a;
     }
     cl.wpos = w + n;
+    // RT_AUDIO_TRACE=1: the loudest sample the game wrote, every 5 s
+    static int trace = -1; if (trace < 0) trace = getenv("RT_AUDIO_TRACE") != NULL;
+    if (trace && cl.wpos / (RATE * 5) != w / (RATE * 5)) { rt_log("[wasapi] output peak %.3f over the last 5 s\n", peak); peak = 0; }
 }
 
 // ---------------- formats ----------------
@@ -113,41 +119,43 @@ static int accept_format(uint64_t f, int apply) {
 }
 
 // ---------------- IUnknown helpers ----------------
+static int tr_on = -1;
+#define TR(n) do { if (tr_on < 0) tr_on = getenv("RT_AUDIO_TRACE") != NULL; static int k; if (tr_on && k++ < 3) rt_log("[wasapi] %s\n", n); } while (0)
 static void obj_addref(CPU *c) { RET((uint32_t)++((Obj *)PTR(A0))->refs); }
 static void obj_release(CPU *c) { Obj *o = PTR(A0); RET((uint32_t)(o->refs > 1 ? --o->refs : 1)); }
-static void obj_qi(CPU *c) { ((Obj *)PTR(A0))->refs++; wr64(A2, A0); RET(S_OK); }
+static void obj_qi(CPU *c) { TR("obj_qi"); ((Obj *)PTR(A0))->refs++; wr64(A2, A0); RET(S_OK); }
 static void ok(CPU *c) { RET(S_OK); }
-static void notimpl(CPU *c) { RET(0x80004001u); }
+static void notimpl(CPU *c) { TR("notimpl"); RET(0x80004001u); }
 
 // ---------------- IMMDeviceEnumerator ----------------
 // EnumAudioEndpoints(flow, mask, **collection): render -> one device, capture -> none
-static void en_EnumAudioEndpoints(CPU *c) { wr64(A3, (uint32_t)A1 == 0 || (uint32_t)A1 == 2 ? G(&collection_render) : G(&collection_empty)); RET(S_OK); }
+static void en_EnumAudioEndpoints(CPU *c) { TR("en_EnumAudioEndpoints"); wr64(A3, (uint32_t)A1 == 0 || (uint32_t)A1 == 2 ? G(&collection_render) : G(&collection_empty)); RET(S_OK); }
 // GetDefaultAudioEndpoint(flow, role, **device)
-static void en_GetDefaultAudioEndpoint(CPU *c) {
+static void en_GetDefaultAudioEndpoint(CPU *c) { TR("en_GetDefaultAudioEndpoint");
     if ((uint32_t)A1 != 0) { wr64(A3, 0); RET(E_NOTFOUND); return; }   // no capture device
     wr64(A3, G(&device)); RET(S_OK);
 }
-static void en_GetDevice(CPU *c) { wr64(A2, G(&device)); RET(S_OK); }
+static void en_GetDevice(CPU *c) { TR("en_GetDevice"); wr64(A2, G(&device)); RET(S_OK); }
 
 // ---------------- IMMDeviceCollection ----------------
-static void co_GetCount(CPU *c) { wr32(A1, A0 == G(&collection_render) ? 1 : 0); RET(S_OK); }
-static void co_Item(CPU *c) { if (A0 != G(&collection_render) || A1) { wr64(A2, 0); RET(0x80070057u); return; } wr64(A2, G(&device)); RET(S_OK); }
+static void co_GetCount(CPU *c) { TR("co_GetCount"); wr32(A1, A0 == G(&collection_render) ? 1 : 0); RET(S_OK); }
+static void co_Item(CPU *c) { TR("co_Item"); if (A0 != G(&collection_render) || A1) { wr64(A2, 0); RET(0x80070057u); return; } wr64(A2, G(&device)); RET(S_OK); }
 
 // ---------------- IMMDevice ----------------
 // Activate(iid, clsctx, params, **iface): IAudioClient {1CB9AD4C-...}
-static void dv_Activate(CPU *c) {
+static void dv_Activate(CPU *c) { TR("dv_Activate");
     uint32_t d1 = rd32(A1);
     if (d1 == 0x1CB9AD4Cu) { cl.obj.refs++; wr64(AN(4), G(&cl.obj)); RET(S_OK); return; }
     rt_log("[wasapi] IMMDevice::Activate({%08X-...}) not supported\n", d1);
     wr64(AN(4), 0); RET(E_NOINTERFACE);
 }
-static void dv_OpenPropertyStore(CPU *c) { wr64(A2, G(&props)); RET(S_OK); }
-static void dv_GetId(CPU *c) { wr64(A1, G(utf8_to_w16("{0.0.0.00000000}.{macos-default-output}"))); RET(S_OK); }
-static void dv_GetState(CPU *c) { wr32(A1, 1); RET(S_OK); }   // DEVICE_STATE_ACTIVE
+static void dv_OpenPropertyStore(CPU *c) { TR("dv_OpenPropertyStore"); wr64(A2, G(&props)); RET(S_OK); }
+static void dv_GetId(CPU *c) { TR("dv_GetId"); wr64(A1, G(utf8_to_w16("{0.0.0.00000000}.{macos-default-output}"))); RET(S_OK); }
+static void dv_GetState(CPU *c) { TR("dv_GetState"); wr32(A1, 1); RET(S_OK); }   // DEVICE_STATE_ACTIVE
 
 // ---------------- IPropertyStore: friendly name and device format ----------------
 // GetValue(PROPERTYKEY*, PROPVARIANT*): vt +0, value +8 (blob: cbSize +8, pBlobData +16)
-static void ps_GetValue(CPU *c) {
+static void ps_GetValue(CPU *c) { TR("ps_GetValue");
     uint64_t key = A1, pv = A2; uint32_t d1 = rd32(key), pid = rd32(key + 16);
     memset(PTR(pv), 0, 24);
     if (d1 == 0xA45C254Eu || d1 == 0xB3F8FA53u || d1 == 0x026E516Eu) {   // PKEY_Device_FriendlyName / DeviceDesc / DeviceInterface_FriendlyName
@@ -156,11 +164,11 @@ static void ps_GetValue(CPU *c) {
     if (d1 == 0xF19F064Du && pid == 0) { wr16(pv, 65); wr32(pv + 8, 40); wr64(pv + 16, mix_format()); RET(S_OK); return; }   // VT_BLOB
     RET(S_OK);   // VT_EMPTY
 }
-static void ps_GetCount(CPU *c) { wr32(A1, 0); RET(S_OK); }
+static void ps_GetCount(CPU *c) { TR("ps_GetCount"); wr32(A1, 0); RET(S_OK); }
 
 // ---------------- IAudioClient ----------------
 // Initialize(this, shareMode, flags, bufferDuration, periodicity, format, session)
-static void ac_Initialize(CPU *c) {
+static void ac_Initialize(CPU *c) { TR("ac_Initialize");
     if (!accept_format(AN(5), 1)) { rt_log("[wasapi] Initialize: unsupported format\n"); RET(0x88890008u); return; }   // AUDCLNT_E_UNSUPPORTED_FORMAT
     int64_t dur = (int64_t)A3;
     uint32_t frames = (uint32_t)(dur > 0 ? (uint64_t)dur * RATE / 10000000 : RATE / 10);
@@ -172,32 +180,32 @@ static void ac_Initialize(CPU *c) {
            RATE, frames, ((uint32_t)A2 & 0x40000) ? ", event-driven" : "", cl.initialized ? "CoreAudio" : "no output");
     RET(cl.initialized ? S_OK : 0x80004005u);
 }
-static void ac_GetBufferSize(CPU *c) { if (!cl.initialized) { RET(AUDCLNT_E_NOT_INITIALIZED); return; } wr32(A1, cl.buffer_frames); RET(S_OK); }
-static void ac_GetStreamLatency(CPU *c) { wr64(A1, 100000); RET(S_OK); }   // 10 ms (100 ns units)
-static void ac_GetCurrentPadding(CPU *c) {
+static void ac_GetBufferSize(CPU *c) { TR("ac_GetBufferSize"); if (!cl.initialized) { RET(AUDCLNT_E_NOT_INITIALIZED); return; } wr32(A1, cl.buffer_frames); RET(S_OK); }
+static void ac_GetStreamLatency(CPU *c) { TR("ac_GetStreamLatency"); wr64(A1, 100000); RET(S_OK); }   // 10 ms (100 ns units)
+static void ac_GetCurrentPadding(CPU *c) { TR("ac_GetCurrentPadding");
     if (!cl.initialized) { RET(AUDCLNT_E_NOT_INITIALIZED); return; }
     uint64_t pad = cl.wpos - cl.rpos;
     wr32(A1, (uint32_t)(pad < cl.buffer_frames ? pad : cl.buffer_frames)); RET(S_OK);
 }
 // IsFormatSupported(shareMode, format, **closest)
-static void ac_IsFormatSupported(CPU *c) {
+static void ac_IsFormatSupported(CPU *c) { TR("ac_IsFormatSupported");
     if (accept_format(A2, 0)) { if (A3) wr64(A3, 0); RET(S_OK); return; }
     if (A3) wr64(A3, mix_format());
     RET(S_FALSE);
 }
-static void ac_GetMixFormat(CPU *c) { wr64(A1, mix_format()); RET(S_OK); }
-static void ac_GetDevicePeriod(CPU *c) { if (A1) wr64(A1, 100000); if (A2) wr64(A2, 30000); RET(S_OK); }
-static void ac_Start(CPU *c) {
+static void ac_GetMixFormat(CPU *c) { TR("ac_GetMixFormat"); wr64(A1, mix_format()); RET(S_OK); }
+static void ac_GetDevicePeriod(CPU *c) { TR("ac_GetDevicePeriod"); if (A1) wr64(A1, 100000); if (A2) wr64(A2, 30000); RET(S_OK); }
+static void ac_Start(CPU *c) { TR("ac_Start");
     if (!cl.initialized) { RET(AUDCLNT_E_NOT_INITIALIZED); return; }
     if (!cl.running && AudioOutputUnitStart(cl.unit) == noErr) cl.running = 1;
     signal_event(cl.event);
     RET(S_OK);
 }
-static void ac_Stop(CPU *c) { if (cl.running) { AudioOutputUnitStop(cl.unit); cl.running = 0; } RET(S_OK); }
-static void ac_Reset(CPU *c) { cl.rpos = cl.wpos; RET(S_OK); }
-static void ac_SetEventHandle(CPU *c) { cl.event = A1; RET(S_OK); }
+static void ac_Stop(CPU *c) { TR("ac_Stop"); if (cl.running) { AudioOutputUnitStop(cl.unit); cl.running = 0; } RET(S_OK); }
+static void ac_Reset(CPU *c) { TR("ac_Reset"); cl.rpos = cl.wpos; RET(S_OK); }
+static void ac_SetEventHandle(CPU *c) { TR("ac_SetEventHandle"); cl.event = A1; RET(S_OK); }
 // GetService(riid, **svc): IAudioRenderClient {F294ACFC-...}, IAudioClock {CD63314F-...}
-static void ac_GetService(CPU *c) {
+static void ac_GetService(CPU *c) { TR("ac_GetService");
     uint32_t d1 = rd32(A1);
     if (d1 == 0xF294ACFCu) { wr64(A2, G(&render)); RET(S_OK); return; }
     if (d1 == 0xCD63314Fu) { wr64(A2, G(&aclock)); RET(S_OK); return; }
@@ -207,14 +215,14 @@ static void ac_GetService(CPU *c) {
 // ---------------- IAudioRenderClient ----------------
 static uint32_t pending;
 // GetBuffer(frames, **data)
-static void rc_GetBuffer(CPU *c) {
+static void rc_GetBuffer(CPU *c) { TR("rc_GetBuffer");
     uint32_t n = (uint32_t)A1;
     uint64_t pad = cl.wpos - cl.rpos;
     if (n + pad > cl.buffer_frames || (uint64_t)n * cl.block_align > sizeof cl.scratch) { RET(AUDCLNT_E_BUFFER_TOO_LARGE); return; }
     pending = n; wr64(A2, G(cl.scratch)); RET(S_OK);
 }
 // ReleaseBuffer(frames, flags)
-static void rc_ReleaseBuffer(CPU *c) {
+static void rc_ReleaseBuffer(CPU *c) { TR("rc_ReleaseBuffer");
     uint32_t n = (uint32_t)A1;
     if (n > pending) n = pending;
     push_frames(cl.scratch, n, ((uint32_t)A2 & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
@@ -222,9 +230,9 @@ static void rc_ReleaseBuffer(CPU *c) {
 }
 
 // ---------------- IAudioClock: position in frames ----------------
-static void ck_GetFrequency(CPU *c) { wr64(A1, RATE); RET(S_OK); }
-static void ck_GetPosition(CPU *c) { wr64(A1, cl.rpos); if (A2) wr64(A2, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100); RET(S_OK); }
-static void ck_GetCharacteristics(CPU *c) { wr32(A1, 0); RET(S_OK); }
+static void ck_GetFrequency(CPU *c) { TR("ck_GetFrequency"); wr64(A1, RATE); RET(S_OK); }
+static void ck_GetPosition(CPU *c) { TR("ck_GetPosition"); wr64(A1, cl.rpos); if (A2) wr64(A2, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100); RET(S_OK); }
+static void ck_GetCharacteristics(CPU *c) { TR("ck_GetCharacteristics"); wr32(A1, 0); RET(S_OK); }
 
 // ---------------- creation ----------------
 static void fill(uint64_t *vt, int n, const gfn *f, const char *name) { for (int i = 0; i < n; i++) vt[i] = rt_host_fn(f[i], name); }
@@ -249,6 +257,7 @@ static void build(void) {
 uint32_t wasapi_cocreate(uint64_t clsid, uint64_t iid, uint64_t ppv) {
     if (rd32(clsid) != 0xBCDE0395u) return 0x80040154u;   // REGDB_E_CLASSNOTREG
     pthread_once(&once, build);
+    static int logged; if (!logged++) rt_log("[wasapi] MMDeviceEnumerator created\n");
     enumerator.refs++;
     wr64(ppv, G(&enumerator));
     return S_OK;

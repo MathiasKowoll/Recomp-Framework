@@ -82,6 +82,14 @@ void I_xinput1_3_dll_XInputEnable(CPU *c) { }
 void I_xinput1_3_dll_XInputGetBatteryInformation(CPU *c) { get_battery(c); }
 void I_xinput1_3_dll_XInputGetKeystroke(CPU *c) { get_keystroke(c); }
 
+// xinput9_1_0 (Windows Vista's XInput, what some wrappers load by name): state, vibration and capabilities only
+void I_xinput9_1_0_dll_XInputGetState(CPU *c) { get_state(c, 0); }
+void I_xinput9_1_0_dll_XInputSetState(CPU *c) { set_state(c); }
+void I_xinput9_1_0_dll_XInputGetCapabilities(CPU *c) { get_caps(c); }
+void I_xinput9_1_0_dll__2(CPU *c) { get_state(c, 0); }
+void I_xinput9_1_0_dll__3(CPU *c) { set_state(c); }
+void I_xinput9_1_0_dll__4(CPU *c) { get_caps(c); }
+
 // ---------------- ole32.dll ----------------
 #define REGDB_E_CLASSNOTREG 0x80040154u
 static void guid_str(uint64_t g, char *out, size_t n) {
