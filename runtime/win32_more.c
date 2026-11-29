@@ -360,7 +360,6 @@ CRT(multibyte, _mbspbrk) { char *p = strpbrk(PTR(A0), PTR(A1)); RET(G(p)); }
 void I_advapi32_dll_OpenProcessToken(CPU *c) { set_last_error(5); RET(0); }
 void I_advapi32_dll_LookupPrivilegeValueW(CPU *c) { set_last_error(1313); RET(0); }   // ERROR_NO_SUCH_PRIVILEGE
 void I_advapi32_dll_AdjustTokenPrivileges(CPU *c) { set_last_error(6); RET(0); }
-void I_advapi32_dll_AllocateLocallyUniqueId(CPU *c) { static _Atomic uint64_t next = 0x1000; wr64(A0, next++); RET(1); }
      // ERROR_ACCESS_DENIED: there is no registry to write
 void I_advapi32_dll_RegSetValueExW(CPU *c) { RET(5); }
 void I_advapi32_dll_DeregisterEventSource(CPU *c) { RET(1); }
@@ -569,8 +568,6 @@ CRT(runtime, __sys_errlist) {
     RET(G(list));
 }
 CRT(environment, _putenv) { RET(0); }
-CRT(filesystem, _lock_file) {}
-CRT(filesystem, _unlock_file) {}
 void I_vcruntime140_dll__set_purecall_handler(CPU *c) { RET(0); }
 // __current_exception() / __current_exception_context(): the per-thread slots of the exception being handled
 void I_vcruntime140_dll___current_exception(CPU *c) { static __thread uint64_t slot; RET(G(&slot)); }

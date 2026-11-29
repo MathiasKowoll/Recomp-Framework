@@ -573,3 +573,51 @@ API(time, _ftime64) {
     wr64(A0, (uint64_t)tv.tv_sec); wr16(A0 + 8, (uint16_t)(tv.tv_usec / 1000));
     wr16(A0 + 10, (uint16_t)(int16_t)(-lt.tm_gmtoff / 60 + (lt.tm_isdst > 0 ? 60 : 0))); wr16(A0 + 12, (uint16_t)(lt.tm_isdst > 0));
 }
+
+// ---------------- what MinGW-built DLLs (DXVK) import on top ----------------
+// MinGW's import libraries take the memory primitives, setjmp and longjmp from the UCRT's private and string API
+// sets instead of vcruntime140; the same functions.
+void I_vcruntime140_dll_memcpy(CPU *c); void I_vcruntime140_dll_memmove(CPU *c); void I_vcruntime140_dll_memset(CPU *c);
+void I_vcruntime140_dll_memcmp(CPU *c); void I_vcruntime140_dll_memchr(CPU *c); void I_vcruntime140_dll_strchr(CPU *c);
+void I_vcruntime140_dll_longjmp(CPU *c); void I_vcruntime140_dll___intrinsic_setjmp(CPU *c);
+API(private, memcpy) { I_vcruntime140_dll_memcpy(c); }
+API(private, memmove) { I_vcruntime140_dll_memmove(c); }
+API(private, memcmp) { I_vcruntime140_dll_memcmp(c); }
+API(private, memchr) { I_vcruntime140_dll_memchr(c); }
+API(private, strchr) { I_vcruntime140_dll_strchr(c); }
+API(private, longjmp) { I_vcruntime140_dll_longjmp(c); }
+API(private, __intrinsic_setjmp) { I_vcruntime140_dll___intrinsic_setjmp(c); }
+API(string, memset) { I_vcruntime140_dll_memset(c); }
+// collation in the "C" locale is byte (code unit) order; the transformed string is the string itself
+API(string, strcoll) { RET((uint32_t)strcmp(PTR(A0), PTR(A1))); }
+API(string, wcscoll) {
+    const uint16_t *a = PTR(A0), *b = PTR(A1); while (*a && *a == *b) { a++; b++; }
+    RET((uint32_t)((int)*a - (int)*b));
+}
+API(string, strxfrm) { size_t n = strlen(PTR(A1)); if (A0 && n < A2) memcpy(PTR(A0), PTR(A1), n + 1); RET(n); }
+API(string, wcsxfrm) { size_t n = w16len(PTR(A1)); if (A0 && n < A2) memcpy(PTR(A0), PTR(A1), 2 * (n + 1)); RET(n); }
+API(convert, wcrtomb) {   // wcrtomb(s, wc, state)
+    uint16_t wc = (uint16_t)A1;
+    if (!A0) { RET(1); return; }
+    if (wc > 255) { t_errno = 42; RET((uint64_t)-1); return; }
+    wr8(A0, (uint8_t)wc); RET(1);
+}
+API(convert, mbsrtowcs) {   // mbsrtowcs(dst, *src, n, state)
+    uint64_t sp = rd64(A1); const unsigned char *s = PTR(sp); uint16_t *d = PTR(A0); size_t n = A2, i = 0;
+    for (; (!d || i < n) && s[i]; i++) if (d) d[i] = s[i];
+    if (d) { if (i < n) d[i] = 0; wr64(A1, s[i] ? sp + i : 0); }
+    RET(i);
+}
+// wcsftime: strftime on the narrowed format, widened back
+API(time, wcsftime) {
+    const uint16_t *wf = PTR(A2); size_t fl = w16len(wf); char *f = malloc(fl + 1), *o = f;
+    for (size_t i = 0; i < fl; i++) { if (wf[i] == '#' && i && wf[i - 1] == '%') continue; *o++ = wf[i] < 128 ? (char)wf[i] : '?'; }
+    *o = 0;
+    struct tm t; tm_from_guest(&t, A3);
+    char buf[1024]; size_t n = strftime(buf, sizeof buf, f, &t); free(f);
+    if (!n || n >= A1) { RET(0); return; }
+    uint16_t *d = PTR(A0); for (size_t i = 0; i < n; i++) d[i] = (uint8_t)buf[i];
+    d[n] = 0; RET(n);
+}
+API(utility, rand_s) { if (!A0) { RET(22); return; } wr32(A0, arc4random()); RET(0); }
+API(runtime, _assert) { rt_log("[ucrt] assertion failed: %s (%s:%u)\n", (const char *)PTR(A0), (const char *)PTR(A1), (uint32_t)A2); rt_backtrace(c); abort(); }
