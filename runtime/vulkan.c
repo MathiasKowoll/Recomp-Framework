@@ -95,6 +95,14 @@ static void vk_missing(const char *name) {
     if (nseen < 256) seen[nseen++] = name;
     rt_log("[vulkan] %s is not available on the host\n", name);
 }
+PFN_vkVoidFunction rt_vk_proc(const char *name) { return vk_proc(name); }
+// pipeline warm-up (vkwarm.c)
+void rt_vkwarm_start(VkDevice dev);
+void rt_vkwarm_sampler(const VkSamplerCreateInfo *ci, VkSampler out);
+void rt_vkwarm_dsl(const VkDescriptorSetLayoutCreateInfo *ci, VkDescriptorSetLayout out);
+void rt_vkwarm_playout(const VkPipelineLayoutCreateInfo *ci, VkPipelineLayout out);
+void rt_vkwarm_gfx(const VkGraphicsPipelineCreateInfo *ci);
+void rt_vkwarm_compute(const VkComputePipelineCreateInfo *ci);
 #define VK_LOAD(name, fail) do { if (!p_##name) { p_##name = (PFN_##name)vk_proc(#name); \
     if (!p_##name) { vk_missing(#name); fail; return; } } } while (0)
 
@@ -307,7 +315,7 @@ void I_vulkan_1_dll_vkCreateDevice(CPU *c) {
     VkPhysicalDeviceProperties pp; p_vkGetPhysicalDeviceProperties(pd, &pp);
     VkResult r = p_vkCreateDevice(pd, &ci, NULL, PTR(A3));
     if (chained) *chained = chained_was;
-    if (r == VK_SUCCESS) { g_pd = pd; g_dev = *(VkDevice *)PTR(A3); }
+    if (r == VK_SUCCESS) { g_pd = pd; g_dev = *(VkDevice *)PTR(A3); rt_vkwarm_start(g_dev); }
     rt_log("[vulkan] vkCreateDevice(%s, vendor 0x%x, api %u.%u.%u) -> %d\n", pp.deviceName, pp.vendorID,
            VK_API_VERSION_MAJOR(pp.apiVersion), VK_API_VERSION_MINOR(pp.apiVersion), VK_API_VERSION_PATCH(pp.apiVersion), r);
     for (uint32_t i = 0; i < ne; i++) rt_log("[vulkan]   +%s\n", ext[i]);
@@ -574,6 +582,14 @@ static int dump_draw_bp(uint64_t cmd, uint64_t count, uint64_t inst, int compute
     pthread_mutex_unlock(&dmu);
     return skip;
 }
+// Pipeline creation time (graphics + compute), reported with the RT_FPS line: the driver compiles a pipeline the
+// first time a draw needs it, which is a frame-time spike in play.
+static uint64_t pipe_ns, pipe_n, pipe_worst;
+static void pipe_stat(uint64_t ns, uint32_t n) {
+    __atomic_fetch_add(&pipe_ns, ns, __ATOMIC_RELAXED); __atomic_fetch_add(&pipe_n, n, __ATOMIC_RELAXED);
+    uint64_t w = __atomic_load_n(&pipe_worst, __ATOMIC_RELAXED);
+    while (ns > w && !__atomic_compare_exchange_n(&pipe_worst, &w, ns, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
 uint32_t *spv_fix_atomic_resets(const uint32_t *code, size_t words, size_t *out_words, int *nfixed);
 static PFN_vkCreateShaderModule p_vkCreateShaderModule;
 void I_vulkan_1_dll_vkCreateShaderModule(CPU *c) {
@@ -624,8 +640,11 @@ static PFN_vkCreateGraphicsPipelines p_vkCreateGraphicsPipelines;
 void I_vulkan_1_dll_vkCreateGraphicsPipelines(CPU *c) {
     VK_LOAD(vkCreateGraphicsPipelines, RET((uint32_t)VK_ERROR_INITIALIZATION_FAILED));
     uint32_t n = (uint32_t)A2; const VkGraphicsPipelineCreateInfo *ci = PTR(A3); VkPipeline *out = PTR(AN(5));
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     VkResult r = p_vkCreateGraphicsPipelines((VkDevice)PTR(A0), (VkPipelineCache)PTR(A1), n, ci, NULL, out);
+    pipe_stat(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, n);
     if (r < 0) rt_log("[vulkan] vkCreateGraphicsPipelines failed: %d\n", r);
+    if (r == VK_SUCCESS) for (uint32_t i = 0; i < n; i++) rt_vkwarm_gfx(&ci[i]);
     if (r == VK_SUCCESS && dump_enabled()) {
         pthread_mutex_lock(&dmu);
         for (uint32_t i = 0; i < n; i++) {
@@ -711,8 +730,11 @@ static PFN_vkCreateComputePipelines p_vkCreateComputePipelines;
 void I_vulkan_1_dll_vkCreateComputePipelines(CPU *c) {
     VK_LOAD(vkCreateComputePipelines, RET((uint32_t)VK_ERROR_INITIALIZATION_FAILED));
     uint32_t n = (uint32_t)A2; const VkComputePipelineCreateInfo *ci = PTR(A3); VkPipeline *out = PTR(AN(5));
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     VkResult r = p_vkCreateComputePipelines((VkDevice)PTR(A0), (VkPipelineCache)PTR(A1), n, ci, NULL, out);
+    pipe_stat(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, n);
     if (r < 0) rt_log("[vulkan] vkCreateComputePipelines failed: %d\n", r);
+    if (r == VK_SUCCESS) for (uint32_t i = 0; i < n; i++) rt_vkwarm_compute(&ci[i]);
     if (r == VK_SUCCESS && dump_enabled()) {
         pthread_mutex_lock(&dmu);
         for (uint32_t i = 0; i < n; i++) {
@@ -767,6 +789,7 @@ void I_vulkan_1_dll_vkCreateSampler(CPU *c) {
     VK_LOAD(vkCreateSampler, RET((uint32_t)VK_ERROR_INITIALIZATION_FAILED));
     const VkSamplerCreateInfo *ci = PTR(A1);
     VkResult r = p_vkCreateSampler((VkDevice)PTR(A0), ci, NULL, PTR(A3));
+    if (r == VK_SUCCESS) rt_vkwarm_sampler(ci, *(VkSampler *)PTR(A3));
     static int on = -1; if (on < 0) on = getenv("RT_VK_FORMATS") != NULL;
     if (on) {
         static uint8_t seen[4096]; uint32_t k = (ci->addressModeU * 5 + ci->borderColor * 11 + ci->compareEnable * 3 + ci->unnormalizedCoordinates + (ci->pNext != NULL) * 17 + ci->mipmapMode * 23) & 4095;
@@ -774,6 +797,26 @@ void I_vulkan_1_dll_vkCreateSampler(CPU *c) {
             ci->addressModeU, ci->addressModeV, ci->addressModeW, ci->borderColor, ci->compareEnable, ci->compareOp, ci->unnormalizedCoordinates,
             ci->minLod, ci->maxLod, ci->mipLodBias, ci->anisotropyEnable, ci->pNext, r); }
     }
+    RET((uint32_t)r);
+}
+
+// descriptor set and pipeline layouts: recorded for the pipeline warm-up (vkwarm.c)
+static PFN_vkCreateDescriptorSetLayout p_vkCreateDescriptorSetLayout;
+void I_vulkan_1_dll_vkCreateDescriptorSetLayout(CPU *c) {
+    VK_LOAD(vkCreateDescriptorSetLayout, RET((uint32_t)VK_ERROR_INITIALIZATION_FAILED));
+    const VkDescriptorSetLayoutCreateInfo *ci = PTR(A1);
+    VkResult r = p_vkCreateDescriptorSetLayout((VkDevice)PTR(A0), ci, NULL, PTR(A3));
+    if (r < 0) vk_failed("vkCreateDescriptorSetLayout", r);
+    if (r == VK_SUCCESS) rt_vkwarm_dsl(ci, *(VkDescriptorSetLayout *)PTR(A3));
+    RET((uint32_t)r);
+}
+static PFN_vkCreatePipelineLayout p_vkCreatePipelineLayout;
+void I_vulkan_1_dll_vkCreatePipelineLayout(CPU *c) {
+    VK_LOAD(vkCreatePipelineLayout, RET((uint32_t)VK_ERROR_INITIALIZATION_FAILED));
+    const VkPipelineLayoutCreateInfo *ci = PTR(A1);
+    VkResult r = p_vkCreatePipelineLayout((VkDevice)PTR(A0), ci, NULL, PTR(A3));
+    if (r < 0) vk_failed("vkCreatePipelineLayout", r);
+    if (r == VK_SUCCESS) rt_vkwarm_playout(ci, *(VkPipelineLayout *)PTR(A3));
     RET((uint32_t)r);
 }
 
@@ -1001,7 +1044,10 @@ void I_vulkan_1_dll_vkQueuePresentKHR(CPU *c) {
         if (now - last > worst) worst = now - last;
         last = now; frames++;
         if (now - t0 >= 5000000000ull) {
-            rt_log("[fps] %.1f fps, avg %.2f ms, worst %.2f ms\n", frames * 1e9 / (now - t0), (now - t0) / 1e6 / frames, worst / 1e6);
+            uint64_t pn = __atomic_exchange_n(&pipe_n, 0, __ATOMIC_RELAXED), pt = __atomic_exchange_n(&pipe_ns, 0, __ATOMIC_RELAXED),
+                     pw = __atomic_exchange_n(&pipe_worst, 0, __ATOMIC_RELAXED);
+            rt_log("[fps] %.1f fps, avg %.2f ms, worst %.2f ms; %llu pipelines created in %.0f ms (worst %.1f ms)\n", frames * 1e9 / (now - t0),
+                   (now - t0) / 1e6 / frames, worst / 1e6, (unsigned long long)pn, pt / 1e6, pw / 1e6);
             t0 = now; frames = 0; worst = 0;
         }
     }

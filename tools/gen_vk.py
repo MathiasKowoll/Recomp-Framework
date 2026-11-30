@@ -17,7 +17,7 @@ MANUAL = {
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr",
     "vkCreateInstance", "vkCreateDevice", "vkCreateSwapchainKHR", "vkQueuePresentKHR", "vkCreateQueryPool", "vkGetQueryPoolResults",
     "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkAcquireNextImageKHR", "vkCreateImage", "vkCreateSampler", "vkCreateImageView",
-    "vkCreateShaderModule", "vkCreateGraphicsPipelines", "vkCmdBindPipeline", "vkCmdDrawIndexed", "vkCmdDraw",
+    "vkCreateShaderModule", "vkCreateGraphicsPipelines", "vkCreatePipelineLayout", "vkCreateDescriptorSetLayout", "vkCmdBindPipeline", "vkCmdDrawIndexed", "vkCmdDraw",
     "vkCmdDrawIndexedIndirect", "vkCmdDrawIndirect", "vkCmdDispatch", "vkCmdDispatchIndirect", "vkCreateComputePipelines",
     "vkEnumerateInstanceExtensionProperties",
     "vkCreateDebugReportCallbackEXT", "vkDestroyDebugReportCallbackEXT",
