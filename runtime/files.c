@@ -173,6 +173,8 @@ static char *host_path(const char *win) {
 }
 
 char *rt_host_path(const char *win) { return host_path(win); }
+// the per-user data folder (~/Library/Application Support/<data_name>, or <PREFIX>_DATA_DIR)
+const char *rt_data_dir(void) { pthread_once(&paths_once, paths_init); return g_data; }
 
 static uint32_t errno_err(int e, const char *host) {
     switch (e) {

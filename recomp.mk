@@ -78,7 +78,7 @@ $(BUILD)/libgame.a: $(GEN_OBJ)
 	rm -f $@; ar rcs $@ $^
 
 # ---- runtime ----
-FW_RT_C = rt.c teb.c kernel32.c handles.c files.c vulkan.c display.c window.c bcrypt.c input.c xaudio2.c pdh.c \
+FW_RT_C = rt.c teb.c kernel32.c handles.c files.c vulkan.c vkwarm.c display.c window.c bcrypt.c input.c xaudio2.c pdh.c \
           system.c dinput.c sockets.c wasapi.c fiber.c user32.c steam.c native.c spvfix.c setjmp.c xreverb.c \
           ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c win_extra.c
 FW_RT_M = cocoa.m winhttp.m gamepad.m gpucapture.m opengl.m
