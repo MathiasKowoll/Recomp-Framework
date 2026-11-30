@@ -303,10 +303,28 @@ void I_gdi32_dll_DeleteObject(CPU *c) {
 void I_user32_dll_CreateIconIndirect(CPU *c) {
     uint64_t ii = A0; if (!ii) { RET(0); return; }
     uint32_t hx = rd32(ii + 4), hy = rd32(ii + 8);
-    int bi = slot_of(rd64(ii + 24), H_BMP);
+    uint64_t hcol = rd64(ii + 24);
+    int bi = slot_of(hcol, H_BMP), ok = 0;
+    void *cur = NULL;
     pthread_mutex_lock(&gdi_mu); Bmp *b = bi >= 0 ? bmps[bi] : NULL; pthread_mutex_unlock(&gdi_mu);
-    if (!b || b->bpp != 32) { rt_log("[user32] CreateIconIndirect: only 32-bit colour cursors are supported\n"); RET(0); return; }
-    void *cur = cocoa_cursor_new(b->bits, (int)b->w, (int)b->h, (int)hx, (int)hy);
+    if (b && b->bpp == 32) { ok = 1; cur = cocoa_cursor_new(b->bits, (int)b->w, (int)b->h, (int)hx, (int)hy); }
+    else if (!b) {
+        // Unity builds its hardware cursors from a 32-bit DIB section (CreateDIBSection), bottom-up unless its
+        // height is negative
+        uint8_t *top = NULL; int32_t w = 0; uint32_t rows = 0;
+        pthread_mutex_lock(&dib_mu);
+        for (int i = 0; i < 64; i++) {
+            Dib *d = &dibs[i];
+            if (!d->handle || d->handle != hcol || d->bpp != 32) continue;
+            w = d->w; rows = (uint32_t)(d->h < 0 ? -d->h : d->h);
+            top = malloc((size_t)w * 4 * rows);
+            for (uint32_t y = 0; y < rows; y++)
+                memcpy(top + (size_t)y * w * 4, (uint8_t *)d->bits + (size_t)(d->h < 0 ? y : rows - 1 - y) * d->stride, (size_t)w * 4);
+        }
+        pthread_mutex_unlock(&dib_mu);
+        if (top) { ok = 1; cur = cocoa_cursor_new(top, w, (int)rows, (int)hx, (int)hy); free(top); }
+    }
+    if (!ok) { rt_log("[user32] CreateIconIndirect: only 32-bit colour cursors are supported\n"); RET(0); return; }
     if (!cur) { RET(0); return; }
     pthread_mutex_lock(&gdi_mu);
     int i = 0; while (i < MAXGDI && curs[i]) i++;

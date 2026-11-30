@@ -900,6 +900,7 @@ void *rt_cursor_native(uint64_t h);   // user32.c
 static void apply_cursor(uint64_t h) {
     if (h == g_cursor) return;
     g_cursor = h;
+    if (getenv("RT_CURSOR_TRACE")) rt_log("[cursor] SetCursor(%llx)\n", (unsigned long long)h);
     if (rt_game.win32_cursors) cocoa_cursor_set(rt_cursor_native(h), h == 0);
 }
 void I_user32_dll_SetCursor(CPU *c) {
@@ -912,8 +913,10 @@ void I_user32_dll_GetCursor(CPU *c) { RET(g_cursor); }
 void I_user32_dll_ShowCursor(CPU *c) {
     int before = cursor_count;
     cursor_count += A0 ? 1 : -1;
-    if (before >= 0 && cursor_count < 0) cocoa_cursor_visible(0);
-    if (before < 0 && cursor_count >= 0) cocoa_cursor_visible(1);
+    if (getenv("RT_CURSOR_TRACE")) rt_log("[cursor] ShowCursor(%d) -> %d\n", (int)(uint32_t)A0, cursor_count);
+    if (rt_game.win32_cursors) { if ((before < 0) != (cursor_count < 0)) cocoa_cursor_hidden(cursor_count < 0); }
+    else if (before >= 0 && cursor_count < 0) cocoa_cursor_visible(0);
+    else if (before < 0 && cursor_count >= 0) cocoa_cursor_visible(1);
     RET((uint32_t)cursor_count);
 }
 void I_user32_dll_GetCursorPos(CPU *c) { int x = 0, y = 0; cocoa_cursor_pos(&x, &y); wr32(A0, (uint32_t)x); wr32(A0 + 4, (uint32_t)y); RET(1); }
