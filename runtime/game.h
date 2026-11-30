@@ -48,6 +48,8 @@ typedef struct {
                                    // requests (telemetry, online config). Needs the check to come after SteamAPI_Init,
                                    // unless offline is forced by <PREFIX>_STEAM_OFFLINE.
     const RtFilePatch *file_patches;   // data file changes made as the game reads them, ending with { 0 } (or NULL)
+    const char *const *env_defaults;   // "NAME=value" settings for the libraries the game loads (e.g. DXVK's), set at
+                                       // start unless the environment already has the name; ends with NULL (or NULL)
 } RtGame;
 
 extern const RtGame rt_game;

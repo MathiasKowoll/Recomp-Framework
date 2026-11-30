@@ -1,0 +1,75 @@
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index 2c5334dc..6b089897 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1,4 +1,7 @@
+ #include <iomanip>
++#include <thread>
++
++#include "../util/util_env.h"
+ 
+ #include "../util/util_time.h"
+ 
+@@ -1100,6 +1103,29 @@ namespace dxvk {
+         // Keep pipeline object locked, at worst we're going to stall
+         // a state cache worker and the current thread needs priority.
+         bool canCreateBasePipeline = this->canCreateBasePipeline(state);
++
++        if (!canCreateBasePipeline && asyncWaitUs() >= 0) {
++          // Asynchronous compilation (Recomp-Framework): without graphics pipeline libraries every new
++          // combination is a full pipeline compile, 150-700 ms on Metal, which froze the game while it ran.
++          // The compile goes to the pipeline workers instead and draws with this state are skipped until it
++          // is done. A pipeline the driver has cached is ready in about a millisecond, so the thread waits
++          // a little first: those are drawn at once and only real compiles are skipped.
++          instance = m_pipelines.add(state, VK_NULL_HANDLE, VK_NULL_HANDLE, computeAttachmentMask(state));
++          m_stats->numGraphicsPipelines += 1;
++          lock.unlock();
++
++          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
++
++          auto t0 = dxvk::high_resolution_clock::now();
++          auto budget = std::chrono::microseconds(asyncWaitUs());
++
++          while (!instance->fastHandle.load()
++              && dxvk::high_resolution_clock::now() - t0 < budget)
++            std::this_thread::yield();
++
++          return instance->getHandle();
++        }
++
+         instance = this->createInstance(state, canCreateBasePipeline);
+ 
+         // Unlock here since we may dispatch the pipeline to a worker,
+@@ -1219,6 +1245,19 @@ namespace dxvk {
+   }
+   
+   
++  int32_t DxvkGraphicsPipeline::asyncWaitUs() {
++    // DXVK_ASYNC=0 compiles on the drawing thread as upstream does; DXVK_ASYNC_WAIT_US sets how long a new
++    // pipeline is waited for before its draws are skipped (default 2000)
++    static const int32_t value = [] {
++      if (env::getEnvVar("DXVK_ASYNC") == "0")
++        return -1;
++      std::string wait = env::getEnvVar("DXVK_ASYNC_WAIT_US");
++      return wait.empty() ? 2000 : std::max(0, std::atoi(wait.c_str()));
++    } ();
++    return value;
++  }
++
++
+   DxvkGraphicsPipelineInstance* DxvkGraphicsPipeline::findInstance(
+     const DxvkGraphicsPipelineStateInfo& state) {
+     return m_pipelines.find(state);
+diff --git a/src/dxvk/dxvk_graphics.h b/src/dxvk/dxvk_graphics.h
+index 98eea481..615e4130 100644
+--- a/src/dxvk/dxvk_graphics.h
++++ b/src/dxvk/dxvk_graphics.h
+@@ -654,6 +654,8 @@ namespace dxvk {
+     DxvkGraphicsPipelineInstance* findInstance(
+       const DxvkGraphicsPipelineStateInfo& state);
+ 
++    static int32_t asyncWaitUs();
++
+     bool canCreateBasePipeline(
+       const DxvkGraphicsPipelineStateInfo& state) const;
+ 
