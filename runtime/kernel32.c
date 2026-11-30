@@ -861,6 +861,7 @@ static const char *module_name(uint64_t h) {
     }
     return NULL;
 }
+uint64_t rt_load_library(CPU *c, const char *name) { return load_library(c, name); }
 void I_kernel32_dll_LoadLibraryA(CPU *c) { RET(load_library(c, PTR(A0))); }
 void I_kernel32_dll_LoadLibraryW(CPU *c) { char *s = w16_to_utf8(PTR(A0)); RET(load_library(c, s)); free(s); }
 void I_kernel32_dll_LoadLibraryExW(CPU *c) { char *s = w16_to_utf8(PTR(A0)); RET(load_library(c, s)); free(s); }

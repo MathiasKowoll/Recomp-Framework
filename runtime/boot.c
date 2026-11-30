@@ -223,6 +223,24 @@ int main(int argc, char **argv) {
     CPU *c = cpu_new(8u << 20);
     rt_set_cur(c);
     rt_log("[boot] image at 0x%llx, entry 0x%llx, %d functions\n", (unsigned long long)gimage_base, (unsigned long long)gentry, ngfuncs);
+    // RT_RUN_MODULE="dll!Export args": instead of the game, call Export(args) in a translated DLL that is linked in,
+    // inside the game's process and identity (a tool that must run as the game: a shader warm-up)
+    const char *rm = getenv("RT_RUN_MODULE");
+    if (rm && *rm) {
+        char *spec = strdup(rm), *args = strchr(spec, ' '); if (args) *args++ = 0; else args = "";
+        char *bang = strchr(spec, '!');
+        if (!bang) { rt_log("[boot] RT_RUN_MODULE: expected dll!Export\n"); return 2; }
+        *bang = 0;
+        extern uint64_t rt_load_library(CPU *c, const char *name);
+        uint64_t h = rt_load_library(c, spec), f = h ? rt_module_export(h, (uint64_t)(uintptr_t)(bang + 1)) : 0;
+        if (!f) { rt_log("[boot] RT_RUN_MODULE: %s!%s not found\n", spec, bang + 1); return 2; }
+        char *ga = strdup(args);
+        uint64_t a[1] = { (uint64_t)(uintptr_t)ga };
+        uint64_t r = guest_call(c, f, 1, a);
+        rt_log("[boot] %s!%s returned %llu\n", spec, bang + 1, (unsigned long long)r);
+        fflush(stdout);
+        _exit((int)(uint32_t)r);
+    }
     uint64_t r = guest_call(c, gentry, 0, NULL);
     rt_log("[boot] entry returned %llu\n", (unsigned long long)r);
     return 0;
