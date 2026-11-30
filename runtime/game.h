@@ -4,6 +4,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// A one-byte change to a game data file, made in memory as the game reads the file (the installed copy is not
+// touched). The byte is found by content, not by a fixed offset, so that a game update cannot make it hit the wrong
+// byte: `anchor` must occur exactly once in the file; the target is `offset` bytes after its end (rounded up to 4 first
+// when `align4`), and must hold `expect`. Otherwise nothing is changed and the log says why.
+typedef struct {
+    const char *file;          // path below the game folder, '/'-separated, e.g. "MyGame_Data/globalgamemanagers"
+    const char *anchor;        // bytes (a string) just before the target
+    int align4;
+    int offset;
+    uint8_t expect, value;
+    const char *why;           // for the log
+} RtFilePatch;
+
 typedef struct {
     const char *name;          // display name, e.g. "My Game"
     const char *exe;           // the Windows executable, e.g. "MyGame.exe"
@@ -34,6 +47,7 @@ typedef struct {
     int offline_no_http;           // WinHttpCheckPlatform reports WinHTTP unavailable, so the game makes no web
                                    // requests (telemetry, online config). Needs the check to come after SteamAPI_Init,
                                    // unless offline is forced by <PREFIX>_STEAM_OFFLINE.
+    const RtFilePatch *file_patches;   // data file changes made as the game reads them, ending with { 0 } (or NULL)
 } RtGame;
 
 extern const RtGame rt_game;

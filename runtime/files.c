@@ -159,6 +159,16 @@ static char *host_path(const char *win) {
     size_t L = bl + rl;
     while (L > bl && o[L - 1] == '/') o[--L] = 0;
     ci_resolve(o, bl);
+    // RT_FILE_OVERRIDE=dir: a game file whose path below the game folder exists under dir is read from there
+    // (testing a changed data file without touching the installed copy)
+    static const char *ov = (const char *)1;
+    if (ov == (const char *)1) ov = getenv("RT_FILE_OVERRIDE");
+    if (ov && *ov && !strcmp(base, g_root) && rl) {
+        char *q = malloc(strlen(ov) + strlen(o + bl) + 1); strcpy(q, ov); strcat(q, o + bl);
+        struct stat st;
+        if (stat(q, &st) == 0 && S_ISREG(st.st_mode)) { rt_log("[files] %s -> override %s\n", o, q); free(o); return q; }
+        free(q);
+    }
     return o;
 }
 
@@ -297,6 +307,7 @@ static void ovl_done(uint64_t ovl, uint32_t status, uint64_t n) {
         h_unlock();
     }
 }
+static void fp_apply(const char *host, uint8_t *buf, int64_t off, int64_t n);
 // ReadFile/WriteFile(h, buf, n, *done, ovl)
 static void rw_file(CPU *c, int wr) {
     uint64_t buf = A1, pdone = A3, ovl = AN(4); uint32_t n = (uint32_t)A2;
@@ -315,6 +326,7 @@ static void rw_file(CPU *c, int wr) {
         set_last_error(e); RET(0); return;
     }
     if (pdone) wr32(pdone, (uint32_t)r);
+    if (!wr && r > 0 && o && rt_game.file_patches) fp_apply(o->name, PTR(buf), off >= 0 ? off : lseek(fd, 0, SEEK_CUR) - r, r);
     if (ovl) {
         if (!wr && r == 0 && n) { ovl_done(ovl, 0xC0000011u, 0); set_last_error(ERR_HANDLE_EOF); RET(0); return; }   // STATUS_END_OF_FILE
         ovl_done(ovl, 0, (uint64_t)r);
@@ -322,6 +334,47 @@ static void rw_file(CPU *c, int wr) {
     RET(1);
 }
 void I_kernel32_dll_ReadFile(CPU *c) { rw_file(c, 0); }
+
+// ---------------- data file patches (rt_game.file_patches) ----------------
+// Each patch's target offset is found once per process, from the file's content, the first time the game opens it.
+#define MAX_FILE_PATCHES 16
+static struct { int state; int64_t off; } fp_state[MAX_FILE_PATCHES];   // 0 not looked for, 1 found, -1 not applicable
+static pthread_mutex_t fp_mu = PTHREAD_MUTEX_INITIALIZER;
+static void fp_locate(int i, const char *host) {
+    const RtFilePatch *p = &rt_game.file_patches[i];
+    fp_state[i].state = -1;
+    int fd = open(host, O_RDONLY | O_CLOEXEC); struct stat st;
+    if (fd < 0 || fstat(fd, &st) || st.st_size <= 0 || st.st_size > (1 << 28)) { if (fd >= 0) close(fd); rt_log("[files] patch %s: cannot read the file\n", p->file); return; }
+    uint8_t *b = malloc((size_t)st.st_size);
+    int64_t n = io_all(fd, b, (size_t)st.st_size, 0, 0); close(fd);
+    size_t al = strlen(p->anchor);
+    uint8_t *a = n > 0 ? memmem(b, (size_t)n, p->anchor, al) : NULL;
+    uint8_t *a2 = a ? memmem(a + 1, (size_t)(b + n - (a + 1)), p->anchor, al) : NULL;
+    if (!a || a2) { rt_log("[files] patch %s (%s): anchor \"%s\" %s: not applied\n", p->file, p->why, p->anchor, a ? "occurs more than once" : "not found"); free(b); return; }
+    int64_t t = (int64_t)(a - b) + (int64_t)al;
+    if (p->align4) t = (t + 3) & ~3ll;
+    t += p->offset;
+    if (t >= n || b[t] != p->expect) {
+        rt_log("[files] patch %s (%s): byte at %lld is %s, expected %02x: not applied\n", p->file, p->why, (long long)t, t < n ? "different" : "past the end", p->expect);
+        free(b); return;
+    }
+    free(b);
+    fp_state[i].state = 1; fp_state[i].off = t;
+    rt_log("[files] patch %s: byte at %lld %02x -> %02x (%s)\n", p->file, (long long)t, p->expect, p->value, p->why);
+}
+// after a read of n bytes at file offset off into buf
+static void fp_apply(const char *host, uint8_t *buf, int64_t off, int64_t n) {
+    if (!rt_game.file_patches || !host || n <= 0) return;
+    size_t rl = strlen(g_root);
+    if (strncmp(host, g_root, rl) || host[rl] != '/') return;
+    for (int i = 0; i < MAX_FILE_PATCHES && rt_game.file_patches[i].file; i++) {
+        if (strcasecmp(host + rl + 1, rt_game.file_patches[i].file)) continue;
+        pthread_mutex_lock(&fp_mu);
+        if (!fp_state[i].state) fp_locate(i, host);
+        pthread_mutex_unlock(&fp_mu);
+        if (fp_state[i].state == 1 && fp_state[i].off >= off && fp_state[i].off < off + n) buf[fp_state[i].off - off] = rt_game.file_patches[i].value;
+    }
+}
 void I_kernel32_dll_WriteFile(CPU *c) { rw_file(c, 1); }
 
 // ReadFileScatter(h, FILE_SEGMENT_ELEMENT segs[], n, reserved, ovl): reads n bytes at the OVERLAPPED's offset into
