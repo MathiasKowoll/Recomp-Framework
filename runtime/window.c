@@ -901,6 +901,7 @@ void *rt_cursor_native(uint64_t h);   // user32.c
 static void apply_cursor(uint64_t h) {
     if (h == g_cursor) return;
     g_cursor = h;
+    if (getenv("RT_CURSOR_TRACE")) rt_log("[cursor] SetCursor(%llx)\n", (unsigned long long)h);
     if (rt_game.win32_cursors) cocoa_cursor_set(rt_cursor_native(h), h == 0);
 }
 void I_user32_dll_SetCursor(CPU *c) {
@@ -958,7 +959,8 @@ void I_user32_dll_ShowCursor(CPU *c) {
     vc_update();
     int n = cursor_count;
     pthread_mutex_unlock(&vc_mu);
-    if (vis) cocoa_cursor_visible(vis > 0);
+    // win32_cursors: the game draws its own cursor image, so hiding swaps the view's cursor image instead
+    if (vis) { if (rt_game.win32_cursors) cocoa_cursor_hidden(vis < 0); else cocoa_cursor_visible(vis > 0); }
     RET((uint32_t)n);
 }
 void I_user32_dll_GetCursorPos(CPU *c) {

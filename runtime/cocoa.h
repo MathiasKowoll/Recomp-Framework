@@ -37,6 +37,7 @@ void cocoa_cursor_visible(int visible);
 void *cocoa_cursor_new(const uint8_t *bgra, int w, int h, int hx, int hy);   // custom cursor from a BGRA image (retained)
 void cocoa_cursor_free(void *cursor);
 void cocoa_cursor_set(void *cursor, int blank);   // NULL = system arrow; blank = no cursor image
+void cocoa_cursor_hidden(int hidden);   // ShowCursor for rt_game.win32_cursors games: no cursor image while hidden
 void cocoa_mouse_delta(int *dx, int *dy);      // raw motion accumulated since the last call, pixels
 
 // implemented by window.c; called on the main thread while cocoa_pump runs

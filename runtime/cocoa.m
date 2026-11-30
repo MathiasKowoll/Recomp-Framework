@@ -44,6 +44,10 @@ static double primary_h(void) { double h = CGDisplayBounds(CGMainDisplayID()).si
 static int g_vw, g_vh;   // emulated mode of the primary display (0 = native)
 static NSCursor *g_cur;   // the guest's custom cursor (SetCursor), nil = the system arrow
 static BOOL g_cur_blank;  // SetCursor(NULL): no cursor image
+static BOOL g_cur_hidden; // ShowCursor's counter is negative (rt_game.win32_cursors)
+static NSCursor *blank_cursor(void);
+// what the game's views show: no image while the game hides the cursor, else its SetCursor cursor or the arrow
+static NSCursor *guest_cursor(void) { return g_cur_hidden ? blank_cursor() : (g_cur ?: [NSCursor arrowCursor]); }
 static double primary_w(void) { double w = CGDisplayBounds(CGMainDisplayID()).size.width; return w > 0 ? w : 1920; }
 static void xform(double *k, double *ox, double *oy) {
     if (!g_vw || !g_vh) { *k = 1.0 / g_scale; *ox = *oy = 0; return; }
@@ -111,8 +115,8 @@ void rt_input_event(uint64_t age_ns, uint64_t gap_ns, int mag);   // rawinput.c
 // The guest's cursor (SetCursor) as this view's cursor rect: AppKit re-applies a view's cursor whenever the mouse
 // enters or moves in it, and would otherwise put the arrow back over our [NSCursor set].
 // Only with rt_game.win32_cursors: other games keep AppKit's default cursor handling.
-- (void)resetCursorRects { if (rt_game.win32_cursors) [self addCursorRect:self.bounds cursor:(g_cur ?: [NSCursor arrowCursor])]; }
-- (void)cursorUpdate:(NSEvent *)e { if (rt_game.win32_cursors) [(g_cur ?: [NSCursor arrowCursor]) set]; else [super cursorUpdate:e]; }
+- (void)resetCursorRects { if (rt_game.win32_cursors) [self addCursorRect:self.bounds cursor:guest_cursor()]; }
+- (void)cursorUpdate:(NSEvent *)e { if (rt_game.win32_cursors) [guest_cursor() set]; else [super cursorUpdate:e]; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 
@@ -157,7 +161,9 @@ static uint64_t mk_flags(NSEvent *e) {
     fx -= dx; fy -= dy;
     atomic_fetch_add(&g_dx, dx); atomic_fetch_add(&g_dy, dy);
     di_mouse_move(dx, dy);
-    if (g_cur) [g_cur set];   // AppKit may have put the arrow back (window edges, other apps)
+    // AppKit may have put the arrow back (window edges, other apps). win32_cursors: the guest's cursor, or none while
+    // ShowCursor hides it
+    if (rt_game.win32_cursors) { if (g_cur || g_cur_hidden) [guest_cursor() set]; } else if (g_cur) [g_cur set];
     // Windows sends WM_SETCURSOR(hwnd, HTCLIENT | WM_MOUSEMOVE << 16) before each mouse move; UE4 picks and sets
     // its cursor in response. Sent at most every 50 ms so moves still coalesce in the queue.
     static uint64_t last_sc; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -410,6 +416,11 @@ static NSCursor *blank_cursor(void) {
     if (!b) { NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)]; b = [[NSCursor alloc] initWithImage:img hotSpot:NSZeroPoint]; }
     return b;
 }
+static void apply_guest_cursor(void) {   // on the main thread
+    for (NSWindow *nw in NSApp.windows)   // re-register every game view's cursor rect with the new cursor
+        if ([nw isKindOfClass:[RTWindow class]]) [nw invalidateCursorRectsForView:((RTWindow *)nw).view];
+    [guest_cursor() set];
+}
 void *cocoa_cursor_new(const uint8_t *bgra, int w, int h, int hx, int hy) {
     __block void *res = NULL;
     on_main(^{
@@ -431,16 +442,21 @@ void cocoa_cursor_free(void *c) {
     if (!c) return;
     on_main(^{
         NSCursor *x = (__bridge_transfer NSCursor *)c;
-        if (g_cur == x) { g_cur = nil; [[NSCursor arrowCursor] set]; }
+        if (g_cur == x) { g_cur = nil; [guest_cursor() set]; }
     });
 }
 void cocoa_cursor_set(void *c, int blank) {
     on_main(^{
         g_cur = blank ? blank_cursor() : (__bridge NSCursor *)c;
-        for (NSWindow *nw in NSApp.windows)   // re-register every game view's cursor rect with the new cursor
-            if ([nw isKindOfClass:[RTWindow class]]) [nw invalidateCursorRectsForView:((RTWindow *)nw).view];
-        [(g_cur ?: [NSCursor arrowCursor]) set];
+        apply_guest_cursor();
     });
+}
+// ShowCursor with rt_game.win32_cursors: a hidden cursor is the views' cursor image (none), which AppKit applies again
+// whenever the mouse moves or the app becomes active. [NSCursor hide] is not used for it: macOS ignores it while the
+// app is not frontmost (a game started from Steam hides its cursor before its window comes forward) and undoes it on
+// some activation and presentation changes, which left the arrow over a fullscreen game.
+void cocoa_cursor_hidden(int hidden) {
+    on_main(^{ g_cur_hidden = hidden != 0; apply_guest_cursor(); });
 }
 void cocoa_mouse_delta(int *dx, int *dy) { *dx = atomic_exchange(&g_dx, 0); *dy = atomic_exchange(&g_dy, 0); }
 
