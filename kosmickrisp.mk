@@ -35,9 +35,10 @@ kosmickrisp-stage:
 	    install_name_tool -id @loader_path/libSPIRV-Tools.dylib $(KK_STAGE)/libSPIRV-Tools.dylib 2>/dev/null && \
 	    install_name_tool -change "$$spv" @loader_path/libSPIRV-Tools.dylib $(KK_STAGE)/libvulkan_kosmickrisp.dylib 2>/dev/null && \
 	    echo "bundled $$spv"; fi
+	@if [ -f /usr/local/lib/libvulkan.1.dylib ]; then cp /usr/local/lib/libvulkan.1.dylib $(KK_STAGE)/; else cp /opt/homebrew/lib/libvulkan.1.dylib $(KK_STAGE)/; fi
+	@chmod u+w $(KK_STAGE)/libvulkan.1.dylib && install_name_tool -id @loader_path/libvulkan.1.dylib $(KK_STAGE)/libvulkan.1.dylib 2>/dev/null
 	@! otool -L $(KK_STAGE)/*.dylib | grep -E '^[[:space:]]+/(opt/homebrew|usr/local)/' || \
 	    { echo "error: the driver still links a library outside the system" >&2; exit 1; }
-	@if [ -f /usr/local/lib/libvulkan.1.dylib ]; then cp /usr/local/lib/libvulkan.1.dylib $(KK_STAGE)/; else cp /opt/homebrew/lib/libvulkan.1.dylib $(KK_STAGE)/; fi
 	codesign --force --sign - $(KK_STAGE)/*.dylib
 	printf '{\n    "file_format_version": "1.0.1",\n    "ICD": { "library_path": "./libvulkan_kosmickrisp.dylib", "api_version": "1.4.0" }\n}\n' > $(KK_STAGE)/kosmickrisp_icd.json
 	cp $(MESA_DIR)/src/util/00-mesa-defaults.conf $(MESA_DIR)/src/kosmickrisp/vulkan/00-kk-defaults.conf $(KK_STAGE)/drirc.d/
