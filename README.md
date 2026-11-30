@@ -252,6 +252,7 @@ A separate translator and runtime for i386 Mach-O executables. Games link agains
 | `RT_GPU_CAPTURE=seconds[:path]` | Metal GPU capture (`.gputrace`, opens in Xcode) of one frame presented that many seconds after launch |
 | `RT_VK_WARM=0`, `RT_VK_WARM_ONLY=1`, `RT_VK_WARM_THREADS=n`, `RT_VK_WARM_FILE=path` | Pipeline warm-up (`vkwarm.c`): every pipeline the game creates is recorded to `<data folder>/vk-pipelines.bin` and created again on background threads at the next start; `RT_VK_WARM_ONLY=1` compiles the whole list on every core when the game makes its device (start it with `-batchmode`), prints `RT-PROGRESS done total` and exits; `RT_FPS` lines include pipeline creation time |
 | `RT_RUN_MODULE="dll!Export args"` | Instead of the game, call `Export(args)` in a translated DLL linked into the binary (a tool that must run as the game, e.g. a shader warm-up), then exit with its result |
+| `RT_VK_SIG=file` | One line per graphics pipeline with its creation time, shader hashes and the state the driver compiles into its shaders (compare a warm-up's pipelines with the game's) |
 | `RT_FILE_OVERRIDE=dir` | A game file whose path below the game folder exists under dir is read from there (test a changed data file; `rt_game.file_patches` makes a kept change) |
 | `RT_IL2CPP_TRACE=1` | Unity IL2CPP games: class and assembly lookups through the exports that find nothing |
 | `RT_HTTP_TRACE`, `RT_QUERY_STATS`, `RT_YIELD_STATS`, `RT_VK_FORMATS`, `RT_LIST_MODES` | Subsystem traces |

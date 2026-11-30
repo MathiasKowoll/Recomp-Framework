@@ -530,3 +530,7 @@ void I_advapi32_dll_AllocateLocallyUniqueId(CPU *c) {
     uint64_t v = atomic_fetch_add(&next, 1); wr32(A0, (uint32_t)v); wr32(A0 + 4, (uint32_t)(v >> 32)); RET(1);
 }
 void I_advapi32_dll_RegNotifyChangeKeyValue(CPU *c) { RET(0); }   // never signalled: the keys do not change
+
+// ntdll: RtlDllShutdownInProgress, which DXVK asks (through GetProcAddress) when a device is released: the process
+// is not shutting down.
+void I_ntdll_dll_RtlDllShutdownInProgress(CPU *c) { RET(0); }

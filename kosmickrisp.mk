@@ -22,9 +22,23 @@ kosmickrisp:
 	    git -C $(MESA_DIR) apply "$$p" && echo "applied $$(basename $$p)" || exit 1; \
 	done
 	MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) PATH="/opt/homebrew/opt/llvm/bin:$(CURDIR)/external/mesa-venv/bin:$$PATH" ninja -C $(MESA_DIR)/build install
+	$(MAKE) kosmickrisp-stage
+# Stage the built driver (also on its own, after a build): the driver, the loader, the ICD json, driconf files.
+# Without the Vulkan SDK's static SPIRV-Tools the driver links Homebrew's libSPIRV-Tools.dylib: it is then copied next
+# to the driver (Apache-2.0) and the driver is pointed at that copy, so the app does not need Homebrew. The loader
+# comes from /usr/local (the SDK), else from Homebrew's vulkan-loader.
+kosmickrisp-stage:
 	rm -rf $(KK_STAGE) && mkdir -p $(KK_STAGE)/drirc.d
 	cp external/kk-install/lib/libvulkan_kosmickrisp.dylib $(KK_STAGE)/
-	cp /usr/local/lib/libvulkan.1.dylib $(KK_STAGE)/
+	@spv=$$(otool -L $(KK_STAGE)/libvulkan_kosmickrisp.dylib | awk '/libSPIRV-Tools[^ ]*dylib/ && $$1 !~ /^@/ {print $$1}'); \
+	if [ -n "$$spv" ]; then cp "$$spv" $(KK_STAGE)/libSPIRV-Tools.dylib && chmod u+w $(KK_STAGE)/libSPIRV-Tools.dylib && \
+	    install_name_tool -id @loader_path/libSPIRV-Tools.dylib $(KK_STAGE)/libSPIRV-Tools.dylib 2>/dev/null && \
+	    install_name_tool -change "$$spv" @loader_path/libSPIRV-Tools.dylib $(KK_STAGE)/libvulkan_kosmickrisp.dylib 2>/dev/null && \
+	    echo "bundled $$spv"; fi
+	@! otool -L $(KK_STAGE)/*.dylib | grep -E '^[[:space:]]+/(opt/homebrew|usr/local)/' || \
+	    { echo "error: the driver still links a library outside the system" >&2; exit 1; }
+	@if [ -f /usr/local/lib/libvulkan.1.dylib ]; then cp /usr/local/lib/libvulkan.1.dylib $(KK_STAGE)/; else cp /opt/homebrew/lib/libvulkan.1.dylib $(KK_STAGE)/; fi
+	codesign --force --sign - $(KK_STAGE)/*.dylib
 	printf '{\n    "file_format_version": "1.0.1",\n    "ICD": { "library_path": "./libvulkan_kosmickrisp.dylib", "api_version": "1.4.0" }\n}\n' > $(KK_STAGE)/kosmickrisp_icd.json
 	cp $(MESA_DIR)/src/util/00-mesa-defaults.conf $(MESA_DIR)/src/kosmickrisp/vulkan/00-kk-defaults.conf $(KK_STAGE)/drirc.d/
 	git -C $(MESA_DIR) log -1 --format='mesa %H (%cd)' > $(KK_STAGE)/VERSION
