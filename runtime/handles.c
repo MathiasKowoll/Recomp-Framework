@@ -126,7 +126,42 @@ void h_describe_waits(uint32_t tid, char *out, size_t sz) {
     }
     if (o < sz) snprintf(out + o, sz - o, ")");
 }
-uint32_t h_wait(int n, const uint64_t *hs, int all, uint32_t ms) {
+// ---- asynchronous procedure calls (QueueUserAPC) and alertable waits ----
+// An APC queued to a thread runs when that thread next waits alertably (WaitFor*ObjectsEx, SleepEx with alertable
+// set): the wait then returns WAIT_IO_COMPLETION after running it. IL2CPP stops threads at shutdown this way (the APC
+// throws, unwinding the thread out of its wait); without it the game never finished quitting.
+typedef struct Apc { uint32_t tid; uint64_t fn, data; struct Apc *next; } Apc;
+static Apc *apcs;                                                       // under hmu
+static struct { uint32_t tid; pthread_cond_t *cv; } alertable_waiters[MAXW_T];   // under hmu
+static int apc_pending(uint32_t tid) { for (Apc *a = apcs; a; a = a->next) if (a->tid == tid) return 1; return 0; }
+static void run_apcs(uint32_t tid) {
+    for (;;) {
+        pthread_mutex_lock(&hmu);
+        Apc *a = NULL;
+        for (Apc **pp = &apcs; *pp; pp = &(*pp)->next) if ((*pp)->tid == tid) { a = *pp; *pp = a->next; break; }
+        pthread_mutex_unlock(&hmu);
+        if (!a) return;
+        uint64_t fn = a->fn, arg[1] = { a->data };
+        free(a);
+        guest_call(rt_cur(), fn, 1, arg);   // may throw (a guest exception unwinds from here: nothing is held)
+    }
+}
+// QueueUserAPC(fn, thread, data)
+void I_kernel32_dll_QueueUserAPC(CPU *c) {
+    HObj *o = h_get(A1 == ~1ull ? thread_self_handle() : A1);
+    if (!o || o->type != HT_THREAD || o->state) { set_last_error(6); RET(0); return; }
+    Apc *a = calloc(1, sizeof *a);
+    a->tid = o->tid; a->fn = A0; a->data = A2;
+    pthread_mutex_lock(&hmu);
+    Apc **pp = &apcs; while (*pp) pp = &(*pp)->next; *pp = a;   // in the order queued
+    int i = (int)(a->tid / 4) % MAXW_T;
+    if (alertable_waiters[i].tid == a->tid && alertable_waiters[i].cv) pthread_cond_broadcast(alertable_waiters[i].cv);
+    pthread_mutex_unlock(&hmu);
+    RET(1);
+}
+
+uint32_t h_wait(int n, const uint64_t *hs, int all, uint32_t ms) { return h_wait_ex(n, hs, all, ms, 0); }
+uint32_t h_wait_ex(int n, const uint64_t *hs, int all, uint32_t ms, int alertable) {
     uint32_t tid = rt_thread_id();
     if (n > 64) n = 64;
     note_wait(tid, n, hs, all, ms);
@@ -138,7 +173,10 @@ uint32_t h_wait(int n, const uint64_t *hs, int all, uint32_t ms) {
     uint32_t result = 0x102;   // WAIT_TIMEOUT
     HObj *freelist = NULL;
     pthread_mutex_lock(&hmu);
+    int ai = (int)(tid / 4) % MAXW_T;
+    if (alertable) { alertable_waiters[ai].tid = tid; alertable_waiters[ai].cv = cv; }
     for (;;) {
+        if (alertable && apc_pending(tid)) { result = 0xC0; break; }   // WAIT_IO_COMPLETION
         HObj *objs[64]; int ok = 0, first = -1, bad = 0;
         for (int i = 0; i < n; i++) {
             objs[i] = h_get(hs[i] == ~1ull ? thread_self_handle() : hs[i]);
@@ -194,19 +232,25 @@ uint32_t h_wait(int n, const uint64_t *hs, int all, uint32_t ms) {
         // a consumed wakeup meant for another waiter (semaphore/auto-reset event) must not be lost
         for (int i = 0; i < n; i++) if (reg[i]->refs > 0 && signaled(reg[i], 0) && reg[i]->waiters) h_wake(reg[i]);
     }
+    if (alertable && alertable_waiters[ai].tid == tid) alertable_waiters[ai].cv = NULL;
     pthread_mutex_unlock(&hmu);
     while (freelist) { HObj *o = freelist; freelist = (HObj *)o->waiters; if (o->close) o->close(o); free(o->name); free(o); }
     waiting[(tid / 4) % MAXW_T].n = 0;
+    if (result == 0xC0) run_apcs(tid);
     return result;
 }
 void I_kernel32_dll_WaitForSingleObject(CPU *c) { uint64_t h = A0; RET(h_wait(1, &h, 0, (uint32_t)A1)); }
-void I_kernel32_dll_WaitForSingleObjectEx(CPU *c) { uint64_t h = A0; RET(h_wait(1, &h, 0, (uint32_t)A1)); }
+void I_kernel32_dll_WaitForSingleObjectEx(CPU *c) { uint64_t h = A0; RET(h_wait_ex(1, &h, 0, (uint32_t)A1, (int)(uint32_t)A2)); }
 void I_kernel32_dll_WaitForMultipleObjects(CPU *c) {
     uint32_t n = (uint32_t)A0; uint64_t hs[64];
     for (uint32_t i = 0; i < n && i < 64; i++) hs[i] = rd64(A1 + 8 * i);
     RET(h_wait((int)n, hs, (int)A2, (uint32_t)A3));
 }
-void I_kernel32_dll_WaitForMultipleObjectsEx(CPU *c) { I_kernel32_dll_WaitForMultipleObjects(c); }
+void I_kernel32_dll_WaitForMultipleObjectsEx(CPU *c) {
+    uint32_t n = (uint32_t)A0; uint64_t hs[64];
+    for (uint32_t i = 0; i < n && i < 64; i++) hs[i] = rd64(A1 + 8 * i);
+    RET(h_wait_ex((int)n, hs, (int)A2, (uint32_t)A3, (int)(uint32_t)AN(4)));
+}
 
 // ---------------- events / mutexes / semaphores ----------------
 static uint64_t make_event(int manual, int initial) {
@@ -387,8 +431,10 @@ static void thread_info_set(HObj *o, CPU *cpu) {
     ti->pt = pthread_self(); ti->port = pthread_mach_thread_np(ti->pt); ti->cpu = cpu;
     __atomic_store_n(&o->data, ti, __ATOMIC_RELEASE);
 }
+static __thread HObj *cur_thread_obj;   // this thread's object, when CreateThread started it
 static void *thread_main(void *p) {
     ThreadStart *ts = p;
+    cur_thread_obj = ts->obj;
     rt_thread_signals();
     rt_set_cur(ts->cpu);
     thread_info_set(ts->obj, ts->cpu);
@@ -521,6 +567,11 @@ void I_kernel32_dll_GetPriorityClass(CPU *c) { RET(0x20); }
 void I_kernel32_dll_GetProcessAffinityMask(CPU *c) { if (A1) wr64(A1, rt_cpu_mask()); if (A2) wr64(A2, rt_cpu_mask()); RET(1); }
 void I_kernel32_dll_ExitThread(CPU *c) {
     rt_log("[win32] ExitThread(%u)\n", (unsigned)A0);
+    // the thread object is signalled as when the start routine returns (thread_main): _endthreadex, which the C
+    // runtime calls after a _beginthreadex routine, ends here, and a thread that waited on such a thread (a join)
+    // waited forever
+    HObj *o = cur_thread_obj;
+    if (o) { h_lock(); o->state = 1; o->exit_code = (uint32_t)A0; h_wake(o); h_unlock(); }
     pthread_exit(NULL);
 }
 

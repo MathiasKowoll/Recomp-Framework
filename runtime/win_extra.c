@@ -171,7 +171,6 @@ void I_kernel32_dll_CreatePipe(CPU *c) {
 // ---- synchronization ----
 void I_kernel32_dll_OpenEventA(CPU *c) { set_last_error(2); RET(0); }   // named events are not shared here
 void I_kernel32_dll_QueryDepthSList(CPU *c) { RET(rd16(A0 + 8)); }
-void I_kernel32_dll_QueueUserAPC(CPU *c) { RET(1); }   // no alertable waits: the call is never delivered
 // SignalObjectAndWait(signal, wait, ms, alertable)
 void I_kernel32_dll_SignalObjectAndWait(CPU *c) {
     uint64_t sig = A0, w = A1; uint32_t ms = (uint32_t)A2;
@@ -181,7 +180,7 @@ void I_kernel32_dll_SignalObjectAndWait(CPU *c) {
     if (o->type == HT_MUTEX) I_kernel32_dll_ReleaseMutex(c);
     else if (o->type == HT_SEMAPHORE) { c->rdx = 1; c->r8 = 0; I_kernel32_dll_ReleaseSemaphore(c); }
     else I_kernel32_dll_SetEvent(c);
-    RET(h_wait(1, &w, 0, ms));
+    RET(h_wait_ex(1, &w, 0, ms, (int)(uint32_t)A3));
 }
 
 // ---- thread pool waits: RegisterWaitForSingleObject(*handle, object, callback, context, ms, flags) ----

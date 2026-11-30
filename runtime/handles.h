@@ -29,5 +29,7 @@ void h_unlock(void);
 void h_signal_all(void);      // only for suspended-thread starts (ResumeThread)
 void h_wake(HObj *o);         // hmu held: wake the threads waiting on o after its state changed
 uint32_t h_wait(int n, const uint64_t *hs, int all, uint32_t ms);
+// alertable: APCs queued to this thread (QueueUserAPC) end the wait, run, and it returns WAIT_IO_COMPLETION (0xC0)
+uint32_t h_wait_ex(int n, const uint64_t *hs, int all, uint32_t ms, int alertable);
 uint64_t thread_self_handle(void);
 void rt_iocp_complete(HObj *file, uint64_t ovl, uint32_t status, uint64_t bytes);   // iocp.c

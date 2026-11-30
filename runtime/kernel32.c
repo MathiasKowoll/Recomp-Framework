@@ -99,7 +99,12 @@ static void sleep_ms(uint32_t ms) {
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
 }
 void I_kernel32_dll_Sleep(CPU *c) { uint32_t ms = (uint32_t)A0; long_sleep_note(c, ms); if (ms) sleep_ms(ms); else sched_yield(); }
-void I_kernel32_dll_SleepEx(CPU *c) { uint32_t ms = (uint32_t)A0; long_sleep_note(c, ms); if (ms) sleep_ms(ms); else sched_yield(); RET(0); }
+uint32_t h_wait_ex(int n, const uint64_t *hs, int all, uint32_t ms, int alertable);   // handles.c
+void I_kernel32_dll_SleepEx(CPU *c) {
+    uint32_t ms = (uint32_t)A0;
+    if ((uint32_t)A1) { RET(h_wait_ex(0, NULL, 0, ms, 1) == 0xC0 ? 0xC0 : 0); return; }   // alertable: APCs end it
+    long_sleep_note(c, ms); if (ms) sleep_ms(ms); else sched_yield(); RET(0);
+}
 // The engine waits for frame/job completion in `while (flag) SwitchToThread();` loops. Yielding in a tight
 // loop keeps a core busy (and on Apple Silicon competes with the job workers for performance cores), so once a
 // thread has yielded many times in a row within microseconds it naps briefly instead: at most ~20 us of extra
