@@ -7,7 +7,8 @@
 // own process, on its own VkDevice, on background threads: the pipelines are created and destroyed at once, which
 // leaves their compiled functions in Metal's cache (and the driver's own caches) for the game's own creation.
 //
-// Records go to <data folder>/vk-pipelines.bin (append only): samplers, descriptor set layouts, pipeline layouts,
+// Records go to <data folder>/vk-pipelines.bin (append only; an app may also carry a list in
+// Contents/Resources/vk-pipelines.bin, which is warmed first): samplers, descriptor set layouts, pipeline layouts,
 // graphics and compute pipelines, each a relocatable copy of its create info (pointers stored as offsets, handles
 // as the content hash of the object they name), deduplicated by content hash. A pipeline whose create info holds a
 // structure this file does not know is not recorded (logged once per structure type).
@@ -362,9 +363,16 @@ void rt_vkwarm_compute(const VkComputePipelineCreateInfo *ci) {
 // ---------------- warm-up ----------------
 typedef struct { uint32_t type; uint64_t hash; uint8_t *b; uint32_t n, nrel, nh; uint32_t *rel; HRef *h; } Rec;
 static Rec *recs; static size_t nrecs;
-static void load_list(void) {   // all records of the file (and their hashes into the record set)
-    FILE *f = fopen(list_path, "rb"); if (!f) return;
-    size_t cap = 0;
+static size_t rcap_list;
+static void load_file(const char *path);
+static void load_list(void) {   // the app's list (Resources/vk-pipelines.bin, if any), then this player's
+    const char *res = rt_app_resources();
+    if (res && !getenv("RT_VK_WARM_FILE")) { char p[1024]; snprintf(p, sizeof p, "%s/vk-pipelines.bin", res); load_file(p); }
+    load_file(list_path);
+}
+static void load_file(const char *path) {   // all records of the file (and their hashes into the record set)
+    FILE *f = fopen(path, "rb"); if (!f) return;
+    size_t cap = rcap_list;
     for (;;) {
         uint32_t hd[4]; uint64_t h; uint32_t nh;
         if (fread(hd, 4, 4, f) != 4 || hd[0] != MAGIC || fread(&h, 8, 1, f) != 1) break;
@@ -372,10 +380,11 @@ static void load_list(void) {   // all records of the file (and their hashes int
         if (fread(r.b, 1, r.n, f) != r.n || fread(r.rel, 4, r.nrel, f) != r.nrel || fread(&nh, 4, 1, f) != 1) { free(r.b); free(r.rel); break; }
         r.nh = nh; r.h = malloc((nh + 1) * sizeof *r.h);
         if (fread(r.h, sizeof *r.h, nh, f) != nh) { free(r.b); free(r.rel); free(r.h); break; }
+        if (!rset_add(h)) { free(r.b); free(r.rel); free(r.h); continue; }   // already in the other list
         if (nrecs == cap) { cap = cap * 2 + 1024; recs = realloc(recs, cap * sizeof *recs); }
         recs[nrecs++] = r;
-        rset_add(h);
     }
+    rcap_list = cap;
     fclose(f);
 }
 // hash -> handle created by the warm-up (samplers and layouts)

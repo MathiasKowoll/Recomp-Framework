@@ -64,5 +64,6 @@ uint64_t rt_data_import(const char *name);   // msvcp.c: the address of an objec
 const char *rt_exe_win_dir(void);   // rt.c: the Windows folder the exe is in (win_dir, or a folder below it)
 char *rt_module_file(const GModule *m, const char *win);   // rt.c: $RT_MODULE_DIR/<name>.dll, else win mapped to the host
 uint64_t rt_module_export(uint64_t base, uint64_t name);
+const char *rt_app_resources(void);   // <app>/Contents/Resources, or NULL outside an app bundle
 const char *rt_guest_env(const char *name);   // kernel32.c: the guest environment (Windows variables + DXVK_/MESA_ passthrough)
 char *rt_host_path(const char *win);   // files.c: guest path -> malloc'd host path, or NULL
