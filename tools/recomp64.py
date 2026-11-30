@@ -1486,9 +1486,11 @@ def _work(chunk):
             # sets rax; the wrapper does the guest `ret`. The translation is kept as F_<addr>__orig and runs instead
             # when RT_NATIVE_OFF lists the address (or "all"), for A/B testing a replacement.
             try:
-                orig = FuncGen(TR, a).gen().replace("void F_%x(CPU *c) {" % a, "static void F_%x__orig(CPU *c) {" % a, 1)
+                # not static: a native replacement may run the original around its own code (it then undoes the
+                # original's `ret`, c->rsp -= 8, since the wrapper does it)
+                orig = FuncGen(TR, a).gen().replace("void F_%x(CPU *c) {" % a, "void F_%x__orig(CPU *c) {" % a, 1)
             except Exception:
-                orig = "static void F_%x__orig(CPU *c) { bad_insn(c, 0x%xull, \"no translation\"); }" % (a, a)
+                orig = "void F_%x__orig(CPU *c) { bad_insn(c, 0x%xull, \"no translation\"); }" % (a, a)
             out.append("void %s(CPU *c);\nint rt_native_enabled(uint64_t a);\n%s\nvoid F_%x(CPU *c) { static int on = -1; if (on < 0) on = rt_native_enabled(0x%xull);"
                        " if (on) { %s(c); c->rsp += 8; } else F_%x__orig(c); }" % (NATIVE[a], orig, a, a, NATIVE[a], a))
             continue

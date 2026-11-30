@@ -143,13 +143,18 @@ static void run_apcs(uint32_t tid) {
         if (!a) return;
         uint64_t fn = a->fn, arg[1] = { a->data };
         free(a);
+        rt_log("[win32] APC %llx(%llx) runs on thread %u\n", (unsigned long long)fn, (unsigned long long)arg[0], tid);
         guest_call(rt_cur(), fn, 1, arg);   // may throw (a guest exception unwinds from here: nothing is held)
     }
 }
 // QueueUserAPC(fn, thread, data)
 void I_kernel32_dll_QueueUserAPC(CPU *c) {
     HObj *o = h_get(A1 == ~1ull ? thread_self_handle() : A1);
-    if (!o || o->type != HT_THREAD || o->state) { set_last_error(6); RET(0); return; }
+    if (!o || o->type != HT_THREAD || o->state) {
+        rt_log("[win32] QueueUserAPC(%llx) to handle %llx: no such running thread\n", (unsigned long long)A0, (unsigned long long)A1);
+        set_last_error(6); RET(0); return;
+    }
+    rt_log("[win32] QueueUserAPC(%llx) to thread %u\n", (unsigned long long)A0, o->tid);
     Apc *a = calloc(1, sizeof *a);
     a->tid = o->tid; a->fn = A0; a->data = A2;
     pthread_mutex_lock(&hmu);
@@ -441,6 +446,7 @@ static void *thread_main(void *p) {
     h_lock(); while (ts->obj->suspended) pthread_cond_wait(&hcv, &hmu); h_unlock();
     uint64_t a[1] = { ts->param };
     uint64_t r = guest_call(ts->cpu, ts->start, 1, a);
+    if (getenv("RT_THREAD_TRACE")) rt_log("[win32] thread %u (start %llx) returned %u\n", ts->obj->tid, (unsigned long long)ts->start, (unsigned)r);
     h_lock(); ts->obj->state = 1; ts->obj->exit_code = (uint32_t)r; h_wake(ts->obj); h_unlock();
     return NULL;
 }
@@ -463,6 +469,7 @@ void I_kernel32_dll_CreateThread(CPU *c) {
     uint64_t h = h_new(ts->obj);
     ts->obj->refs = 2;   // the caller's handle + the running thread
     if (ptid) wr32(ptid, ts->obj->tid);
+    if (getenv("RT_THREAD_TRACE")) rt_log("[win32] CreateThread(start %llx, param %llx) -> thread %u, handle %llx\n", (unsigned long long)start, (unsigned long long)param, ts->obj->tid, (unsigned long long)h);
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 8u << 20);   // host stack for nested C frames
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_t t;
@@ -560,7 +567,7 @@ void I_kernel32_dll_SetPriorityClass(CPU *c) { RET(1); }
 void I_kernel32_dll_GetPriorityClass(CPU *c) { RET(0x20); }
 void I_kernel32_dll_GetProcessAffinityMask(CPU *c) { if (A1) wr64(A1, rt_cpu_mask()); if (A2) wr64(A2, rt_cpu_mask()); RET(1); }
 void I_kernel32_dll_ExitThread(CPU *c) {
-    rt_log("[win32] ExitThread(%u)\n", (unsigned)A0);
+    rt_log("[win32] ExitThread(%u) on thread %u\n", (unsigned)A0, rt_thread_id());
     // the thread object is signalled as when the start routine returns (thread_main): _endthreadex, which the C
     // runtime calls after a _beginthreadex routine, ends here, and a thread that waited on such a thread (a join)
     // waited forever

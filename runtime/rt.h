@@ -65,3 +65,7 @@ uint64_t rt_module_export(uint64_t base, uint64_t name);
 const char *rt_app_resources(void);   // <app>/Contents/Resources, or NULL outside an app bundle
 const char *rt_guest_env(const char *name);   // kernel32.c: the guest environment (Windows variables + DXVK_/MESA_ passthrough)
 char *rt_host_path(const char *win);   // files.c: guest path -> malloc'd host path, or NULL
+
+// The game began quitting (window.c): with rt_game.quit_timeout the process is ended that many seconds later if it is
+// still running. The window closing and PostQuitMessage call it; a port may call it where its game starts shutting down.
+void rt_quit_started(const char *why);
