@@ -314,7 +314,7 @@ static void *quit_deadline(void *arg) {
     _exit(0);
     return NULL;
 }
-static void quit_started(const char *why) {
+void rt_quit_started(const char *why) {
     static int armed;
     const char *e = rt_game_env("QUIT_TIMEOUT");
     int s = e ? atoi(e) : rt_game.quit_timeout;
@@ -323,7 +323,7 @@ static void quit_started(const char *why) {
     pthread_t t; pthread_create(&t, NULL, quit_deadline, (void *)(intptr_t)s); pthread_detach(t);
 }
 void I_user32_dll_PostQuitMessage(CPU *c) {
-    quit_started("PostQuitMessage");
+    rt_quit_started("PostQuitMessage");
     pthread_mutex_lock(&qmu); Queue *q = queue_for(rt_thread_id()); q->quit = 1; q->quit_code = (uint32_t)A0;
     pthread_cond_broadcast(&qcv); pthread_mutex_unlock(&qmu);
 }
@@ -357,7 +357,7 @@ void win_from_cocoa(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp) {
     }
     Win *w = win_get(h);
     if (!w) return;
-    if (msg == WM_CLOSE) quit_started("window closed");
+    if (msg == WM_CLOSE) rt_quit_started("window closed");
     if (msg == WM_ACTIVATE) { if (wp) g_active = g_focus = h; else if (g_active == h) g_active = g_focus = 0; }
     if (msg == WM_SIZE || msg == WM_MOVE) sync_rect(w);
     post(w->tid, h, msg, wp, lp);
