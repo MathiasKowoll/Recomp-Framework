@@ -156,6 +156,12 @@ int main(int argc, char **argv) {
     pgo_output();
 #endif
     rt_reexec_fixed_layout(argv);
+    for (const char *const *e = rt_game.env_defaults; e && *e; e++) {
+        const char *eq = strchr(*e, '=');
+        if (!eq) continue;
+        char name[128]; snprintf(name, sizeof name, "%.*s", (int)(eq - *e), *e);
+        setenv(name, eq + 1, 0);
+    }
     int dev = argc >= 3 && argv[1][0] != '-' && argv[1][0] != '+';
     {   // keep a log file: stderr itself when launched from Finder or Steam, a copy next to the terminal otherwise
         char log[PATH_MAX];

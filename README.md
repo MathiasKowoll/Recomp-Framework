@@ -255,6 +255,7 @@ A separate translator and runtime for i386 Mach-O executables. Games link agains
 | `RT_VK_SIG=file` | One line per graphics pipeline with its creation time, shader hashes and the state the driver compiles into its shaders (compare a warm-up's pipelines with the game's) |
 | `RT_FILE_OVERRIDE=dir` | A game file whose path below the game folder exists under dir is read from there (test a changed data file; `rt_game.file_patches` makes a kept change) |
 | `RT_IL2CPP_TRACE=1` | Unity IL2CPP games: class and assembly lookups through the exports that find nothing |
+| `DXVK_ASYNC=0`, `DXVK_ASYNC_WAIT_US=n` | Windows DXVK builds with `patches/dxvk/0002`: a new graphics pipeline is compiled by DXVK's workers beside the game and draws with it are skipped until it is ready (a pipeline the driver has cached is waited for, up to n microseconds, default 2000); `DXVK_ASYNC=0` compiles on the drawing thread as upstream DXVK does. `rt_game.env_defaults` sets a port's own defaults for such variables |
 | `RT_HTTP_TRACE`, `RT_QUERY_STATS`, `RT_YIELD_STATS`, `RT_VK_FORMATS`, `RT_LIST_MODES` | Subsystem traces |
 | `RT_GL_CHECK=1`, `RT_GL_SHADERS=dir`, `RT_GL_SCREENSHOT=n` with `RT_GL_SCREENSHOT_FILE` | OpenGL games: `glGetError` after every call (logged once per function and error), shader dumps, capture of frame *n* |
 | `RT_NET_TRACE=1`, `RT_AUDIO_TRACE=1` | Socket setup and first receives; XAudio2 voices, routing and output level; WASAPI calls and output level |

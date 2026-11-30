@@ -67,6 +67,8 @@ typedef struct {
                                    // licence for steam_app_id (ISteamApps::BIsSubscribedApp); else a message. 0: the
                                    // game also runs without Steam, offline
     const RtFilePatch *file_patches;   // data file changes made as the game reads them, ending with { 0 } (or NULL)
+    const char *const *env_defaults;   // "NAME=value" settings for the libraries the game loads (e.g. DXVK's), set at
+                                       // start unless the environment already has the name; ends with NULL (or NULL)
 } RtGame;
 
 extern const RtGame rt_game;
