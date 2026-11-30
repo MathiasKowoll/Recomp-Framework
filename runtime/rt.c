@@ -309,8 +309,30 @@ int rt_load_module(const GModule *m, const char *host_path) {
 static pthread_mutex_t mod_mu = PTHREAD_MUTEX_INITIALIZER;
 // Host file behind a translated DLL: $RT_MODULE_DIR/<name>.dll when that exists (DLLs the game folder does not
 // have, e.g. a D3D11 implementation), else the guest path `win` mapped to the host. malloc'd, or NULL.
+#include <mach-o/dyld.h>
+// <app>/Contents/Resources when the binary runs from an app bundle, else NULL
+const char *rt_app_resources(void) {
+    static char res[PATH_MAX]; static int done;
+    if (!done) {
+        done = 1;
+        char self[PATH_MAX]; uint32_t n = sizeof self;
+        if (_NSGetExecutablePath(self, &n) == 0) {
+            char *real = realpath(self, NULL);
+            if (real) {
+                char *slash = strrchr(real, '/');
+                if (slash && slash - real >= 15 && !strncmp(slash - 15, "/Contents/MacOS", 15)) {
+                    *slash = 0; snprintf(res, sizeof res, "%s/../Resources", real);
+                }
+                free(real);
+            }
+        }
+    }
+    return res[0] ? res : NULL;
+}
 char *rt_module_file(const GModule *m, const char *win) {
     const char *dir = getenv("RT_MODULE_DIR");
+    char appdir[PATH_MAX];
+    if ((!dir || !*dir) && rt_app_resources()) { snprintf(appdir, sizeof appdir, "%s/modules", rt_app_resources()); dir = appdir; }   // make_app.py --resource dir=modules
     if (dir && *dir) {
         char p[PATH_MAX]; snprintf(p, sizeof p, "%s/%s.dll", dir, m->name);
         if (access(p, R_OK) == 0) return strdup(p);
