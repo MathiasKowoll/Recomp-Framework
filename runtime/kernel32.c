@@ -876,11 +876,33 @@ void I_kernel32_dll_GetModuleHandleExW(CPU *c) {
 }
 void I_kernel32_dll_FreeLibrary(CPU *c) { RET(1); }
 static void chroma_stub(CPU *c) { RET(0); }   // FALSE / RZRESULT 0 / NULL, depending on the export
+// RT_IL2CPP_TRACE=1: the IL2CPP lookups Unity makes through GetProcAddress'd exports are logged when they find
+// nothing (a "referenced script is missing" warning is a class lookup that returned NULL).
+static uint64_t il2_class_from_name, il2_assembly_open;
+static void il2cpp_class_from_name_trace(CPU *c) {   // (image, namespace, name)
+    uint64_t a[3] = { A0, A1, A2 };   // kept: the call reuses the CPU's registers
+    uint64_t r = guest_call(c, il2_class_from_name, 3, a);
+    if (!r) rt_log("[il2cpp] class_from_name(%s, \"%s\", \"%s\") -> NULL\n", a[0] && rd64(a[0]) ? (const char *)PTR(rd64(a[0])) : "?",
+                   a[1] ? (const char *)PTR(a[1]) : "", a[2] ? (const char *)PTR(a[2]) : "");
+    RET(r);
+}
+static void il2cpp_assembly_open_trace(CPU *c) {   // (domain, name)
+    uint64_t a[2] = { A0, A1 };
+    uint64_t r = guest_call(c, il2_assembly_open, 2, a);
+    if (!r) rt_log("[il2cpp] domain_assembly_open(\"%s\") -> NULL\n", a[1] ? (const char *)PTR(a[1]) : "");
+    RET(r);
+}
 void I_kernel32_dll_GetProcAddress(CPU *c) {
     const GModule *rm = rt_module_at(A0);
     if (rm && A0 == rm->base) {   // translated DLL: its own export table
         uint64_t f = rt_module_export(A0, A1);
         if (!f) { rt_log("[win32] GetProcAddress(%s, %s) -> not exported\n", rm->name, A1 >> 16 ? (const char *)PTR(A1) : "#ordinal"); set_last_error(127); }
+        static int tr = -1; if (tr < 0) tr = getenv("RT_IL2CPP_TRACE") != NULL;
+        if (f && tr && A1 >> 16) {
+            const char *n = PTR(A1);
+            if (!strcmp(n, "il2cpp_class_from_name")) { il2_class_from_name = f; f = rt_host_fn(il2cpp_class_from_name_trace, "il2cpp_class_from_name(trace)"); }
+            if (!strcmp(n, "il2cpp_domain_assembly_open")) { il2_assembly_open = f; f = rt_host_fn(il2cpp_assembly_open_trace, "il2cpp_domain_assembly_open(trace)"); }
+        }
         RET(f); return;
     }
     const char *mod = module_name(A0);

@@ -250,6 +250,8 @@ A separate translator and runtime for i386 Mach-O executables. Games link agains
 | `RT_FPS`, `RT_SCREENSHOT=n` with `RT_SCREENSHOT_FILE` | Frame-rate log; capture of frame *n* |
 | `RT_MAX_FPS=n` | Frame cap for Vulkan games (unset or `0` = uncapped, unless the game sets a default): presents are spaced at least 1/n s apart in every vsync mode |
 | `RT_GPU_CAPTURE=seconds[:path]` | Metal GPU capture (`.gputrace`, opens in Xcode) of one frame presented that many seconds after launch |
+| `RT_FILE_OVERRIDE=dir` | A game file whose path below the game folder exists under dir is read from there (test a changed data file; `rt_game.file_patches` makes a kept change) |
+| `RT_IL2CPP_TRACE=1` | Unity IL2CPP games: class and assembly lookups through the exports that find nothing |
 | `RT_HTTP_TRACE`, `RT_QUERY_STATS`, `RT_YIELD_STATS`, `RT_VK_FORMATS`, `RT_LIST_MODES` | Subsystem traces |
 | `RT_GL_CHECK=1`, `RT_GL_SHADERS=dir`, `RT_GL_SCREENSHOT=n` with `RT_GL_SCREENSHOT_FILE` | OpenGL games: `glGetError` after every call (logged once per function and error), shader dumps, capture of frame *n* |
 | `RT_NET_TRACE=1`, `RT_AUDIO_TRACE=1` | Socket setup and first receives; XAudio2 voices, routing and output level; WASAPI calls and output level |
