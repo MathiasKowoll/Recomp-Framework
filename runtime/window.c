@@ -304,7 +304,26 @@ void I_user32_dll_DispatchMessageA(CPU *c) {
 void I_user32_dll_DispatchMessageW(CPU *c) { I_user32_dll_DispatchMessageA(c); }
 void I_user32_dll_GetMessageTime(CPU *c) { RET(last_time); }
 void I_user32_dll_GetMessagePos(CPU *c) { RET((uint32_t)(uint16_t)last_x | (uint32_t)(uint16_t)last_y << 16); }
+// Quit deadline (rt_game.quit_timeout, <PREFIX>_QUIT_TIMEOUT): once the player closes the window or the game posts
+// its quit message, the process ends that many seconds later if the game has not finished quitting by itself. A game
+// whose shutdown waits on something the runtime does not do as Windows does would otherwise stay running, windowless.
+static void *quit_deadline(void *arg) {
+    int s = (int)(intptr_t)arg;
+    sleep((unsigned)s);
+    rt_log("[quit] the game was still running %d s after it began quitting: ending the process\n", s);
+    _exit(0);
+    return NULL;
+}
+static void quit_started(const char *why) {
+    static int armed;
+    const char *e = rt_game_env("QUIT_TIMEOUT");
+    int s = e ? atoi(e) : rt_game.quit_timeout;
+    if (s <= 0 || __atomic_exchange_n(&armed, 1, __ATOMIC_RELAXED)) return;
+    rt_log("[quit] %s: the process ends in %d s at the latest\n", why, s);
+    pthread_t t; pthread_create(&t, NULL, quit_deadline, (void *)(intptr_t)s); pthread_detach(t);
+}
 void I_user32_dll_PostQuitMessage(CPU *c) {
+    quit_started("PostQuitMessage");
     pthread_mutex_lock(&qmu); Queue *q = queue_for(rt_thread_id()); q->quit = 1; q->quit_code = (uint32_t)A0;
     pthread_cond_broadcast(&qcv); pthread_mutex_unlock(&qmu);
 }
@@ -338,6 +357,7 @@ void win_from_cocoa(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp) {
     }
     Win *w = win_get(h);
     if (!w) return;
+    if (msg == WM_CLOSE) quit_started("window closed");
     if (msg == WM_ACTIVATE) { if (wp) g_active = g_focus = h; else if (g_active == h) g_active = g_focus = 0; }
     if (msg == WM_SIZE || msg == WM_MOVE) sync_rect(w);
     post(w->tid, h, msg, wp, lp);
@@ -1130,7 +1150,7 @@ void I_user32_dll_CallNextHookEx(CPU *c) { RET(0); }
 
 // ---------------- RT_INPUT_SCRIPT: scripted input for testing menus without a person ----------------
 // "ms:item,ms:item,...": after each delay (ms since the previous item) press a key or take a screenshot.
-// Items: esc enter up down left right tab space backspace, a mac key code number, or shot=/path.ppm.
+// Items: esc enter up down left right tab space backspace, a mac key code number, shot=/path.ppm, or close (WM_CLOSE).
 // Keys go to the window the game renders into, like real key presses (window messages + DirectInput).
 #include <pthread.h>
 #include <unistd.h>
@@ -1142,6 +1162,8 @@ static void *input_script(void *arg) {
         char *colon = strchr(it, ':'); if (!colon) continue;
         *colon = 0; usleep((useconds_t)atoi(it) * 1000); const char *what = colon + 1;
         if (!strncmp(what, "shot=", 5)) { rt_request_screenshot(what + 5); rt_log("[input] screenshot %s\n", what + 5); continue; }
+        if (!strcmp(what, "close") && rt_last_surface_hwnd) {   // what Cmd-Q and the close button send
+            rt_log("[input] close\n"); win_from_cocoa(rt_last_surface_hwnd, WM_CLOSE, 0, 0); continue; }
         static const struct { const char *n; uint16_t mac; } names[] = { { "esc", 0x35 }, { "enter", 0x24 }, { "up", 0x7E },
             { "down", 0x7D }, { "left", 0x7B }, { "right", 0x7C }, { "tab", 0x30 }, { "space", 0x31 }, { "backspace", 0x33 } };
         int mac = -1;
