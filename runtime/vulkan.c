@@ -527,6 +527,54 @@ static void pipe_stat(uint64_t ns, uint32_t n) {
     uint64_t w = __atomic_load_n(&pipe_worst, __ATOMIC_RELAXED);
     while (ns > w && !__atomic_compare_exchange_n(&pipe_worst, &w, ns, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
+// RT_VK_SIG=file: one line per graphics pipeline with the state the driver compiles into its shaders, for comparing
+// two runs (a warm-up against the game): creation ms, then vs/fs code hashes, then the state fields.
+static uint64_t sig_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; } return h; }
+static void pipe_sig(const VkGraphicsPipelineCreateInfo *ci, double ms) {
+    static FILE *f; static int on = -1; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (on < 0) { const char *e = getenv("RT_VK_SIG"); on = e && *e; if (on) f = fopen(e, "a"); if (!f) on = 0; }
+    if (!on) return;
+    char line[4096]; int o = snprintf(line, sizeof line, "%.1f", ms);
+    for (uint32_t i = 0; i < ci->stageCount; i++) {
+        uint64_t h = 0;
+        for (const VkBaseInStructure *p = ci->pStages[i].pNext; p; p = p->pNext)
+            if (p->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) { const VkShaderModuleCreateInfo *m = (const void *)p; h = sig_fnv(0xcbf29ce484222325ull, m->pCode, m->codeSize); }
+        const VkSpecializationInfo *sp = ci->pStages[i].pSpecializationInfo;
+        uint64_t sh = sp ? sig_fnv(sig_fnv(0xcbf29ce484222325ull, sp->pMapEntries, sp->mapEntryCount * sizeof *sp->pMapEntries), sp->pData, sp->dataSize) : 0;
+        o += snprintf(line + o, sizeof line - o, " st%x=%016llx/spec%08llx", ci->pStages[i].stage, (unsigned long long)h, (unsigned long long)(sh & 0xffffffff));
+    }
+    const VkPipelineVertexInputStateCreateInfo *v = ci->pVertexInputState;
+    if (v) {
+        o += snprintf(line + o, sizeof line - o, " vi=");
+        for (uint32_t k = 0; k < v->vertexAttributeDescriptionCount; k++) { const VkVertexInputAttributeDescription *a = &v->pVertexAttributeDescriptions[k];
+            o += snprintf(line + o, sizeof line - o, "%u:%u:%d:%u,", a->location, a->binding, a->format, a->offset); }
+        o += snprintf(line + o, sizeof line - o, "|");
+        for (uint32_t k = 0; k < v->vertexBindingDescriptionCount; k++) { const VkVertexInputBindingDescription *b = &v->pVertexBindingDescriptions[k];
+            o += snprintf(line + o, sizeof line - o, "%u:%u:%d,", b->binding, b->stride, b->inputRate); }
+    }
+    if (ci->pInputAssemblyState) o += snprintf(line + o, sizeof line - o, " ia=%d/%d", ci->pInputAssemblyState->topology, ci->pInputAssemblyState->primitiveRestartEnable);
+    const VkPipelineRasterizationStateCreateInfo *r = ci->pRasterizationState;
+    if (r) o += snprintf(line + o, sizeof line - o, " rs=%d/%d/%d/%d/%d/%d/%d", r->depthClampEnable, r->rasterizerDiscardEnable, r->polygonMode, r->cullMode, r->frontFace, r->depthBiasEnable, r->pNext != NULL);
+    const VkPipelineMultisampleStateCreateInfo *m = ci->pMultisampleState;
+    if (m) o += snprintf(line + o, sizeof line - o, " ms=%d/%d/%d/%d", m->rasterizationSamples, m->sampleShadingEnable, m->alphaToCoverageEnable, m->pSampleMask ? *m->pSampleMask : 0xffffffffu);
+    const VkPipelineDepthStencilStateCreateInfo *d = ci->pDepthStencilState;
+    if (d) o += snprintf(line + o, sizeof line - o, " ds=%d/%d/%d/%d/%d", d->depthTestEnable, d->depthWriteEnable, d->depthCompareOp, d->stencilTestEnable, d->depthBoundsTestEnable);
+    const VkPipelineColorBlendStateCreateInfo *cb = ci->pColorBlendState;
+    if (cb) {
+        o += snprintf(line + o, sizeof line - o, " cb=%d/%d:", cb->logicOpEnable, cb->attachmentCount);
+        for (uint32_t k = 0; cb->pAttachments && k < cb->attachmentCount; k++) { const VkPipelineColorBlendAttachmentState *a = &cb->pAttachments[k];
+            o += snprintf(line + o, sizeof line - o, "%d,%d,%d,%d,%d,%d,%d,%x;", a->blendEnable, a->srcColorBlendFactor, a->dstColorBlendFactor, a->colorBlendOp, a->srcAlphaBlendFactor, a->dstAlphaBlendFactor, a->alphaBlendOp, a->colorWriteMask); }
+    }
+    if (ci->pDynamicState) o += snprintf(line + o, sizeof line - o, " dyn=%08llx", (unsigned long long)(sig_fnv(0xcbf29ce484222325ull, ci->pDynamicState->pDynamicStates, ci->pDynamicState->dynamicStateCount * 4) & 0xffffffff));
+    for (const VkBaseInStructure *p = ci->pNext; p; p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) { const VkPipelineRenderingCreateInfo *rr = (const void *)p;
+            o += snprintf(line + o, sizeof line - o, " rt=");
+            for (uint32_t k = 0; k < rr->colorAttachmentCount; k++) o += snprintf(line + o, sizeof line - o, "%d,", rr->pColorAttachmentFormats[k]);
+            o += snprintf(line + o, sizeof line - o, "/%d/%d", rr->depthAttachmentFormat, rr->stencilAttachmentFormat);
+        } else o += snprintf(line + o, sizeof line - o, " next=%d", p->sType);
+    }
+    pthread_mutex_lock(&mu); fprintf(f, "%s\n", line); fflush(f); pthread_mutex_unlock(&mu);
+}
 uint32_t *spv_fix_atomic_resets(const uint32_t *code, size_t words, size_t *out_words, int *nfixed);
 static PFN_vkCreateShaderModule p_vkCreateShaderModule;
 void I_vulkan_1_dll_vkCreateShaderModule(CPU *c) {
@@ -581,7 +629,7 @@ void I_vulkan_1_dll_vkCreateGraphicsPipelines(CPU *c) {
     VkResult r = p_vkCreateGraphicsPipelines((VkDevice)PTR(A0), (VkPipelineCache)PTR(A1), n, ci, NULL, out);
     pipe_stat(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, n);
     if (r < 0) rt_log("[vulkan] vkCreateGraphicsPipelines failed: %d\n", r);
-    if (r == VK_SUCCESS) for (uint32_t i = 0; i < n; i++) rt_vkwarm_gfx(&ci[i]);
+    if (r == VK_SUCCESS) for (uint32_t i = 0; i < n; i++) { rt_vkwarm_gfx(&ci[i]); pipe_sig(&ci[i], (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 / n); }
     if (r == VK_SUCCESS && dump_enabled()) {
         pthread_mutex_lock(&dmu);
         for (uint32_t i = 0; i < n; i++) {

@@ -136,7 +136,7 @@ include $(FW)/kosmickrisp.mk
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: gen boot runtime app fuzz kosmickrisp clean pgo-merge
+.PHONY: gen boot runtime app fuzz kosmickrisp kosmickrisp-stage clean pgo-merge
 
 # ---- extra translated DLLs (game DLLs that contain code) ----
 # $(call MODULE_RULES,name,dll,dir,extra translator options,extra cflags) defines `gen-<name>` and
