@@ -8,9 +8,12 @@ DXVK_LIB   = $(DXVK_OUT)/libdxvk_d3d9.dylib
 DXVK_INC   = -I$(DXVK_SRC)/include -I$(DXVK_SRC)/include/native/windows -I$(DXVK_SRC)/include/native/directx
 
 dxvk: $(DXVK_LIB)
-$(DXVK_LIB): $(wildcard $(W32)/../patches/dxvk/*.patch)
+# only the native macOS build's patch: patches/dxvk also holds patches for Windows builds of DXVK that x86-64 ports
+# translate (the pipeline recorder, asynchronous pipelines), which they apply by name
+DXVK_NATIVE_PATCHES = $(abspath $(W32)/../patches/dxvk/0001-macos-native-build.patch)
+$(DXVK_LIB): $(DXVK_NATIVE_PATCHES)
 	@test -f $(DXVK_SRC)/meson.build || git -C $(W32)/.. submodule update --init --recursive third_party/dxvk
-	@for p in $(abspath $(W32)/../patches/dxvk)/*.patch; do \
+	@for p in $(DXVK_NATIVE_PATCHES); do \
 	    git -C $(DXVK_SRC) apply --reverse --check "$$p" 2>/dev/null && continue; \
 	    git -C $(DXVK_SRC) apply "$$p" && echo "applied $$(basename $$p)" || exit 1; \
 	done

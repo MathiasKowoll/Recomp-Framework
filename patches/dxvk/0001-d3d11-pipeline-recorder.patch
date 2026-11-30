@@ -1,0 +1,492 @@
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index 487bcf58..c2b6d959 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -1,6 +1,7 @@
+ #include <algorithm>
+ 
+ #include "d3d11_context.h"
++#include "d3d11_warm_record.h"
+ #include "d3d11_context_def.h"
+ #include "d3d11_context_imm.h"
+ 
+@@ -998,6 +999,7 @@ namespace dxvk {
+   template<typename ContextType>
+   void STDMETHODCALLTYPE D3D11CommonContext<ContextType>::DrawAuto() {
+     D3D10DeviceLock lock = LockContext();
++    WarmRecordDraw();
+ 
+     D3D11Buffer* buffer = m_state.ia.vertexBuffers[0].buffer.ptr();
+ 
+@@ -1122,6 +1124,7 @@ namespace dxvk {
+           ID3D11Buffer*   pBufferForArgs,
+           UINT            AlignedByteOffsetForArgs) {
+     D3D10DeviceLock lock = LockContext();
++    WarmRecordDraw();
+     SetDrawBuffers(pBufferForArgs, nullptr);
+ 
+     if (unlikely(HasDirtyGraphicsBindings()))
+@@ -1157,6 +1160,7 @@ namespace dxvk {
+           ID3D11Buffer*   pBufferForArgs,
+           UINT            AlignedByteOffsetForArgs) {
+     D3D10DeviceLock lock = LockContext();
++    WarmRecordDraw();
+     SetDrawBuffers(pBufferForArgs, nullptr);
+ 
+     if (unlikely(HasDirtyGraphicsBindings()))
+@@ -1193,6 +1197,7 @@ namespace dxvk {
+           UINT            ThreadGroupCountY,
+           UINT            ThreadGroupCountZ) {
+     D3D10DeviceLock lock = LockContext();
++    WarmRecordDispatch();
+ 
+     if (unlikely(!ThreadGroupCountX || !ThreadGroupCountY || !ThreadGroupCountZ))
+       return;
+@@ -1216,6 +1221,7 @@ namespace dxvk {
+           ID3D11Buffer*   pBufferForArgs,
+           UINT            AlignedByteOffsetForArgs) {
+     D3D10DeviceLock lock = LockContext();
++    WarmRecordDispatch();
+     SetDrawBuffers(pBufferForArgs, nullptr);
+ 
+     AddCost(GpuCostEstimate::DispatchIndirect);
+@@ -3529,6 +3535,109 @@ namespace dxvk {
+   }
+ 
+ 
++  template<typename ContextType>
++  void D3D11CommonContext<ContextType>::WarmRecordDraw() {
++    static const bool on = WarmRecording();
++    if (likely(!on) || !m_state.vs)
++      return;
++    // a cheap key of the bound objects first: the line is only built for a combination this context has not seen
++    uint64_t h = 0xcbf29ce484222325ull;
++    auto mix = [&h] (uint64_t v) { h = (h ^ v) * 0x100000001b3ull; };
++    mix(uint64_t(m_state.vs.ptr())); mix(uint64_t(m_state.ps.ptr())); mix(uint64_t(m_state.gs.ptr()));
++    mix(uint64_t(m_state.hs.ptr())); mix(uint64_t(m_state.ds.ptr())); mix(uint64_t(m_state.ia.inputLayout.ptr()));
++    mix(uint64_t(m_state.om.cbState.ptr())); mix(uint64_t(m_state.om.dsState.ptr())); mix(uint64_t(m_state.rs.state.ptr()));
++    mix(uint64_t(m_state.om.dsv.ptr())); mix(m_state.ia.primitiveTopology); mix(m_state.om.sampleMask); mix(m_state.om.maxRtv);
++    for (uint32_t i = 0; i < m_state.om.maxRtv; i++)
++      mix(uint64_t(m_state.om.rtvs[i].ptr()));
++    for (uint32_t i = 0; i < m_state.ia.maxVbCount; i++)
++      mix(m_state.ia.vertexBuffers[i].stride);
++    if (!m_warmSeen.insert(h).second)
++      return;
++
++    auto name = [] (const auto* sh) -> std::string {
++      return sh && !sh->GetWarmName().empty() ? sh->GetWarmName() : std::string("-");
++    };
++    std::string line = name(m_state.vs.ptr()) + " " + name(m_state.ps.ptr()) + " ";
++    // render targets (0: an empty slot), depth buffer, sample count
++    uint32_t samples = 1;
++    for (uint32_t i = 0; i < m_state.om.maxRtv; i++) {
++      DXGI_FORMAT f = DXGI_FORMAT_UNKNOWN;
++      if (m_state.om.rtvs[i] != nullptr) {
++        D3D11_RENDER_TARGET_VIEW_DESC d;
++        m_state.om.rtvs[i]->GetDesc(&d);
++        f = d.Format;
++        samples = m_state.om.rtvs[i]->GetSampleCount();
++      }
++      line += str::format(i ? "," : "", uint32_t(f));
++    }
++    char dsv = 'N'; DXGI_FORMAT dsvf = DXGI_FORMAT_UNKNOWN;
++    if (m_state.om.dsv != nullptr) {
++      D3D11_DEPTH_STENCIL_VIEW_DESC d;
++      m_state.om.dsv->GetDesc(&d);
++      dsvf = d.Format;
++      samples = m_state.om.dsv->GetSampleCount();
++      dsv = dsvf == DXGI_FORMAT_D32_FLOAT ? 'D' : dsvf == DXGI_FORMAT_D24_UNORM_S8_UINT ? 'S'
++          : dsvf == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? 'T' : 'X';
++    }
++    line += str::format("/", dsv, "/");
++    // blending, per bound target
++    D3D11_BLEND_DESC1 bd = { };
++    if (m_state.om.cbState != nullptr)
++      m_state.om.cbState->GetDesc1(&bd);
++    else
++      bd.RenderTarget[0] = { FALSE, FALSE, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD,
++        D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_LOGIC_OP_NOOP, D3D11_COLOR_WRITE_ENABLE_ALL };
++    uint32_t nb = std::max(1u, m_state.om.maxRtv);
++    for (uint32_t i = 0; i < nb; i++) {
++      const auto& b = bd.RenderTarget[bd.IndependentBlendEnable ? i : 0];
++      line += str::format(i ? "|" : "", b.BlendEnable ? 1 : 0, ",", uint32_t(b.SrcBlend), ",", uint32_t(b.DestBlend), ",",
++        uint32_t(b.BlendOp), ",", uint32_t(b.SrcBlendAlpha), ",", uint32_t(b.DestBlendAlpha), ",", uint32_t(b.BlendOpAlpha), ",",
++        uint32_t(b.RenderTargetWriteMask));
++    }
++    // depth
++    D3D11_DEPTH_STENCIL_DESC dd = { TRUE, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_COMPARISON_LESS, FALSE };
++    if (m_state.om.dsState != nullptr)
++      m_state.om.dsState->GetDesc(&dd);
++    line += str::format("/", dd.DepthEnable ? 1 : 0, ",", dd.DepthWriteMask ? 1 : 0, ",", uint32_t(dd.DepthFunc), "/", samples);
++    // input layout and the strides of the slots it reads
++    auto* il = m_state.ia.inputLayout.ptr();
++    if (il && !il->GetWarmDesc().empty() && il->GetWarmDesc() != "-") {
++      line += " " + il->GetWarmDesc() + " ";
++      for (uint32_t i = 0; i <= il->GetWarmMaxSlot() && i < m_state.ia.vertexBuffers.size(); i++)
++        line += str::format(i ? "," : "", m_state.ia.vertexBuffers[i].stride);
++    } else {
++      line += " - -";
++    }
++    // rasterizer and the rest
++    D3D11_RASTERIZER_DESC rd = { D3D11_FILL_SOLID, D3D11_CULL_BACK, FALSE, 0, 0.0f, 0.0f, TRUE, FALSE, FALSE, FALSE };
++    if (m_state.rs.state != nullptr)
++      m_state.rs.state->GetDesc(&rd);
++    line += str::format(" t=", uint32_t(m_state.ia.primitiveTopology),
++      " rs=", uint32_t(rd.FillMode), ",", uint32_t(rd.CullMode), ",", rd.FrontCounterClockwise ? 1 : 0, ",",
++      rd.DepthClipEnable ? 1 : 0, ",", (rd.DepthBias || rd.SlopeScaledDepthBias != 0.0f) ? 1 : 0, ",",
++      rd.MultisampleEnable ? 1 : 0, ",", rd.AntialiasedLineEnable ? 1 : 0,
++      " st=", dd.StencilEnable ? 1 : 0, " a2c=", bd.AlphaToCoverageEnable ? 1 : 0,
++      " sm=", std::hex, m_state.om.sampleMask, std::dec);
++    if (m_state.gs != nullptr) line += " gs=" + name(m_state.gs.ptr());
++    if (m_state.hs != nullptr) line += " hs=" + name(m_state.hs.ptr());
++    if (m_state.ds != nullptr) line += " ds=" + name(m_state.ds.ptr());
++    if (dsv == 'X') line += str::format(" dsvf=", uint32_t(dsvf));
++    WarmRecordLine(line);
++  }
++
++
++  template<typename ContextType>
++  void D3D11CommonContext<ContextType>::WarmRecordDispatch() {
++    static const bool on = WarmRecording();
++    if (likely(!on) || !m_state.cs)
++      return;
++    if (!m_warmSeen.insert(uint64_t(m_state.cs.ptr()) ^ 0x5eed5eed5eedull).second)
++      return;
++    if (!m_state.cs->GetWarmName().empty())
++      WarmRecordLine("cs " + m_state.cs->GetWarmName());
++  }
++
++
+   template<typename ContextType>
+   void D3D11CommonContext<ContextType>::BatchDraw(
+     const VkDrawIndirectCommand&            draw) {
+@@ -3545,6 +3654,8 @@ namespace dxvk {
+       }
+     }
+ 
++    WarmRecordDraw();
++
+     EmitCsCmd<VkDrawIndirectCommand>(D3D11CmdType::Draw, 1u,
+       [] (DxvkContext* ctx, const VkDrawIndirectCommand* draws, size_t count) {
+         ctx->draw(count, draws);
+@@ -3570,6 +3681,8 @@ namespace dxvk {
+       }
+     }
+ 
++    WarmRecordDraw();
++
+     EmitCsCmd<VkDrawIndexedIndirectCommand>(D3D11CmdType::DrawIndexed, 1u,
+       [] (DxvkContext* ctx, const VkDrawIndexedIndirectCommand* draws, size_t count) {
+         ctx->drawIndexed(count, draws);
+diff --git a/src/d3d11/d3d11_context.h b/src/d3d11/d3d11_context.h
+index 666ae132..a14938e6 100644
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <unordered_set>
++
+ #include <algorithm>
+ #include <type_traits>
+ #include <vector>
+@@ -851,6 +853,11 @@ namespace dxvk {
+ 
+     void ApplyViewportState();
+ 
++    // the pipeline recorder (d3d11_warm_record.h): a draw or dispatch with state the recorder has not seen
++    std::unordered_set<uint64_t> m_warmSeen;
++    void WarmRecordDraw();
++    void WarmRecordDispatch();
++
+     void BatchDraw(
+       const VkDrawIndirectCommand&            draw);
+ 
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 97df7a07..36c865c6 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -17,6 +17,7 @@
+ #include "d3d11_context_def.h"
+ #include "d3d11_context_imm.h"
+ #include "d3d11_device.h"
++#include "d3d11_warm_record.h"
+ #include "d3d11_fence.h"
+ #include "d3d11_input_layout.h"
+ #include "d3d11_interop.h"
+@@ -772,10 +773,20 @@ namespace dxvk {
+       if (!ppInputLayout)
+         return S_FALSE;
+ 
+-      *ppInputLayout = ref(
+-        new D3D11InputLayout(this,
+-          attrCount, attrList.data(),
+-          bindCount, bindList.data()));
++      auto* layout = new D3D11InputLayout(this,
++        attrCount, attrList.data(),
++        bindCount, bindList.data());
++      if (WarmRecording()) {
++        std::string desc; uint32_t maxSlot = 0;
++        for (uint32_t i = 0; i < NumElements; i++) {
++          const D3D11_INPUT_ELEMENT_DESC& e = pInputElementDescs[i];
++          desc += str::format(e.SemanticName, ",", e.SemanticIndex, ",", uint32_t(e.Format), ",", e.InputSlot, ",",
++            e.AlignedByteOffset, ",", uint32_t(e.InputSlotClass), ",", e.InstanceDataStepRate, ";");
++          maxSlot = std::max(maxSlot, e.InputSlot);
++        }
++        layout->SetWarmDesc(desc.empty() ? "-" : desc, maxSlot);
++      }
++      *ppInputLayout = ref(layout);
+       return S_OK;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+@@ -805,7 +816,10 @@ namespace dxvk {
+     if (!ppVertexShader)
+       return S_FALSE;
+     
+-    *ppVertexShader = ref(new D3D11VertexShader(this, module));
++    auto* shader = new D3D11VertexShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppVertexShader = ref(shader);
+     return S_OK;
+   }
+   
+@@ -831,7 +845,10 @@ namespace dxvk {
+     if (!ppGeometryShader)
+       return S_FALSE;
+     
+-    *ppGeometryShader = ref(new D3D11GeometryShader(this, module));
++    auto* shader = new D3D11GeometryShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppGeometryShader = ref(shader);
+     return S_OK;
+   }
+   
+@@ -909,7 +926,10 @@ namespace dxvk {
+     if (!ppGeometryShader)
+       return S_FALSE;
+     
+-    *ppGeometryShader = ref(new D3D11GeometryShader(this, module));
++    auto* shader = new D3D11GeometryShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppGeometryShader = ref(shader);
+     return S_OK;
+   }
+   
+@@ -935,7 +955,10 @@ namespace dxvk {
+     if (!ppPixelShader)
+       return S_FALSE;
+     
+-    *ppPixelShader = ref(new D3D11PixelShader(this, module));
++    auto* shader = new D3D11PixelShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppPixelShader = ref(shader);
+     return S_OK;
+   }
+   
+@@ -961,7 +984,10 @@ namespace dxvk {
+     if (!ppHullShader)
+       return S_FALSE;
+     
+-    *ppHullShader = ref(new D3D11HullShader(this, module));
++    auto* shader = new D3D11HullShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppHullShader = ref(shader);
+     return S_OK;
+   }
+   
+@@ -987,7 +1013,10 @@ namespace dxvk {
+     if (ppDomainShader == nullptr)
+       return S_FALSE;
+     
+-    *ppDomainShader = ref(new D3D11DomainShader(this, module));
++    auto* shader = new D3D11DomainShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppDomainShader = ref(shader);
+     return S_OK;
+   }
+   
+@@ -1013,7 +1042,10 @@ namespace dxvk {
+     if (!ppComputeShader)
+       return S_FALSE;
+     
+-    *ppComputeShader = ref(new D3D11ComputeShader(this, module));
++    auto* shader = new D3D11ComputeShader(this, module);
++    if (WarmRecording())
++      shader->SetWarmName(WarmShaderName(pShaderBytecode, BytecodeLength));
++    *ppComputeShader = ref(shader);
+     return S_OK;
+   }
+   
+diff --git a/src/d3d11/d3d11_input_layout.h b/src/d3d11/d3d11_input_layout.h
+index 93c9040d..7ae55aa1 100644
+--- a/src/d3d11/d3d11_input_layout.h
++++ b/src/d3d11/d3d11_input_layout.h
+@@ -39,6 +39,11 @@ namespace dxvk {
+ 
+     bool Compare(
+       const D3D11InputLayout*     pOther) const;
++
++    // the element list for the pipeline recorder (d3d11_warm_record.h): NAME,index,format,slot,offset,class,step;...
++    void SetWarmDesc(std::string desc, uint32_t maxSlot) { m_warmDesc = std::move(desc); m_warmMaxSlot = maxSlot; }
++    const std::string& GetWarmDesc() const { return m_warmDesc; }
++    uint32_t GetWarmMaxSlot() const { return m_warmMaxSlot; }
+     
+     D3D10InputLayout* GetD3D10Iface() {
+       return &m_d3d10;
+@@ -46,6 +51,9 @@ namespace dxvk {
+     
+   private:
+ 
++    std::string m_warmDesc;
++    uint32_t    m_warmMaxSlot = 0;
++
+     uint32_t m_attributeCount = 0;
+     uint32_t m_bindingCount = 0;
+ 
+diff --git a/src/d3d11/d3d11_shader.h b/src/d3d11/d3d11_shader.h
+index b7cb6bef..3acd1e90 100644
+--- a/src/d3d11/d3d11_shader.h
++++ b/src/d3d11/d3d11_shader.h
+@@ -257,8 +257,13 @@ namespace dxvk {
+       return &m_d3d10;
+     }
+ 
++    // the DXBC blob's name for the pipeline recorder (d3d11_warm_record.h); empty when not recording
++    void SetWarmName(std::string name) { m_warmName = std::move(name); }
++    const std::string& GetWarmName() const { return m_warmName; }
++
+   private:
+     
++    std::string       m_warmName;
+     D3D11CommonShader m_shader;
+     D3D10ShaderClass  m_d3d10;
+ 
+diff --git a/src/d3d11/d3d11_warm_record.cpp b/src/d3d11/d3d11_warm_record.cpp
+new file mode 100644
+index 00000000..f45b4afc
+--- /dev/null
++++ b/src/d3d11/d3d11_warm_record.cpp
+@@ -0,0 +1,74 @@
++#include "d3d11_warm_record.h"
++
++#include <fstream>
++#include <mutex>
++#include <unordered_set>
++
++#include "../util/util_env.h"
++#include "../util/sha1/sha1_util.h"
++
++namespace dxvk {
++
++  namespace {
++    std::mutex                      g_mutex;
++    bool                            g_init = false;
++    bool                            g_on = false;
++    std::string                     g_path;
++    std::unordered_set<std::string> g_lines;
++    std::ofstream                   g_file;
++
++    void init() {
++      g_init = true;
++      std::string v = env::getEnvVar("DXVK_WARM_RECORD");
++      if (v.empty() || v == "0")
++        return;
++      if (v == "1") {
++        std::string dir = env::getEnvVar("LOCALAPPDATA");
++        if (dir.empty())
++          return;
++        dir += "\\dxvk";
++        env::createDirectory(dir);
++        v = dir + "\\warm-plan.txt";
++      }
++      g_path = v;
++      // the lines of earlier sessions: only new combinations are added
++      std::ifstream in(g_path);
++      for (std::string line; std::getline(in, line); )
++        if (!line.empty()) g_lines.insert(line);
++      g_file.open(g_path, std::ios::app);
++      g_on = g_file.is_open();
++    }
++  }
++
++
++  bool WarmRecording() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    if (!g_init)
++      init();
++    return g_on;
++  }
++
++
++  std::string WarmShaderName(const void* pCode, size_t Size) {
++    static const char* hex = "0123456789abcdef";
++    auto b = static_cast<const uint8_t*>(pCode);
++    std::string name;
++    if (Size < 20)
++      return "-";
++    for (size_t k = 4; k < 20; k++) { name += hex[b[k] >> 4]; name += hex[b[k] & 15]; }
++    name += '_';
++    Sha1Hash h = Sha1Hash::compute(pCode, Size);
++    for (size_t k = 0; k < 4; k++) { name += hex[h.digest()[k] >> 4]; name += hex[h.digest()[k] & 15]; }
++    return name;
++  }
++
++
++  void WarmRecordLine(const std::string& line) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    if (!g_on || !g_lines.insert(line).second)
++      return;
++    g_file << line << '\n';
++    g_file.flush();
++  }
++
++}
+diff --git a/src/d3d11/d3d11_warm_record.h b/src/d3d11/d3d11_warm_record.h
+new file mode 100644
+index 00000000..7814a588
+--- /dev/null
++++ b/src/d3d11/d3d11_warm_record.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++// Recording of a game's D3D11 pipeline combinations, for compiling them all ahead of play (Recomp-Framework).
++//
++// With DXVK_WARM_RECORD set (a file name, or 1 for %LOCALAPPDATA%\dxvk\warm-plan.txt), every distinct combination of
++// shaders and fixed-function state the game draws with is appended to the file, one line each, deduplicated across
++// sessions. A line names the shaders by their DXBC blob ("<16 header checksum bytes>_<4 SHA-1 bytes>", hex, the
++// naming of the Ori Shader Warmer's extractor) and holds no shader code, so a list can be shared; a warm-up tool
++// re-creates the combinations from the shaders in the user's own copy of the game:
++//   <vs> <ps|-> <rtv formats>/<dsv N|D|S|T|X>/<blend per target>/<depth enable,write,func>/<samples> <layout|-> <strides|->
++//     t=<topology> rs=<fill,cull,ccw,depthclip,bias,msaa,aaline> st=<stencil> a2c=<0|1> sm=<sample mask hex>
++//     [gs=<name>] [hs=<name>] [ds=<name>] [dsvf=<DXGI format>]
++//   cs <name>                                  (a compute shader that was dispatched)
++
++#include <string>
++
++namespace dxvk {
++
++  bool WarmRecording();
++
++  std::string WarmShaderName(const void* pCode, size_t Size);
++
++  void WarmRecordLine(const std::string& line);
++
++}
+diff --git a/src/d3d11/meson.build b/src/d3d11/meson.build
+index af2b7b27..66654f00 100644
+--- a/src/d3d11/meson.build
++++ b/src/d3d11/meson.build
+@@ -28,6 +28,7 @@ d3d11_src = [
+   'd3d11_class_linkage.cpp',
+   'd3d11_cmdlist.cpp',
+   'd3d11_context.cpp',
++  'd3d11_warm_record.cpp',
+   'd3d11_context_def.cpp',
+   'd3d11_context_ext.cpp',
+   'd3d11_context_imm.cpp',

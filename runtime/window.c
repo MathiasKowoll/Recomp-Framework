@@ -134,6 +134,7 @@ typedef struct Win {
     int32_t x, y, cw, ch;                 // client rect: screen pixels (top-level), parent client (child)
     uint8_t *extra; char *title; void *ns;
     Prop props[16]; int nprops;
+    uint32_t ns_frame;                    // the frame style the Mac window has (set_window_pos); 0: no Mac window
 } Win;
 static Win *wins[MAXW];
 static uint64_t g_active, g_focus, g_capture, g_cursor;
@@ -424,6 +425,7 @@ static void create_window(CPU *c, int wide) {
         if (!main_tid) main_tid = w->tid;
         if (!cocoa_is_main_thread()) rt_log("[user32] warning: window created on thread %u, not the main thread; AppKit calls wait for the main thread\n", w->tid);
         w->ns = cocoa_window_new(h, w->x, w->y, w->cw, w->ch, titled(style), !!(style & WS_THICKFRAME), !!(style & WS_MINIMIZEBOX), w->title);
+        w->ns_frame = 0x80000000u | (titled(style) ? 1 : 0) | (style & WS_THICKFRAME ? 2 : 0) | (style & WS_MINIMIZEBOX ? 4 : 0);
     }
     rt_log("[user32] CreateWindowEx(\"%s\", \"%s\", style 0x%x, ex 0x%x) -> 0x%llx, client %dx%d at (%d,%d)%s\n",
            k->name, w->title, style, ex, (unsigned long long)h, w->cw, w->ch, w->x, w->y, w->ns ? "" : " (no NSWindow)");
@@ -518,7 +520,15 @@ static int set_window_pos(CPU *c, uint64_t h, uint64_t after, int32_t x, int32_t
     if (!w) { set_last_error(1400); return 0; }
     if (toplevel(w)) rt_log("[user32] SetWindowPos(0x%llx, after %lld, %d,%d %dx%d, flags 0x%x)\n", (unsigned long long)h, (long long)after, x, y, cx, cy, fl);
     int l, t, r, b; insets(w, &l, &t, &r, &b);
-    if (fl & 0x20) { insets(w, &l, &t, &r, &b); if (w->ns) cocoa_window_set_style(w->ns, titled(w->style), !!(w->style & WS_THICKFRAME), !!(w->style & WS_MINIMIZEBOX)); }   // FRAMECHANGED
+    // A style set with SetWindowLong takes effect at FRAMECHANGED, or, as on Windows, when the window is resized
+    // (the frame is recalculated then): Unity makes a borderless fullscreen window with WS_POPUP and a SetWindowPos to
+    // the screen's size without FRAMECHANGED.
+    if (w->ns && ((fl & 0x20) || !(fl & 1))) {
+        uint32_t frame = 0x80000000u | (titled(w->style) ? 1 : 0) | (w->style & WS_THICKFRAME ? 2 : 0) | (w->style & WS_MINIMIZEBOX ? 4 : 0);
+        if ((fl & 0x20) || frame != w->ns_frame)
+            cocoa_window_set_style(w->ns, titled(w->style), !!(w->style & WS_THICKFRAME), !!(w->style & WS_MINIMIZEBOX));
+        w->ns_frame = frame;
+    }
     sync_rect(w);
     int32_t nx = (fl & 2) ? w->x : x + l, ny = (fl & 2) ? w->y : y + t;
     int32_t ncw = (fl & 1) ? w->cw : cx - l - r, nch = (fl & 1) ? w->ch : cy - t - b;
