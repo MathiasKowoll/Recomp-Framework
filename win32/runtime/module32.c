@@ -2,6 +2,7 @@
 // here: they get pseudo handles, and GetProcAddress on them finds the runtime's shims by name.
 #include "rt32.h"
 #include <strings.h>
+#include <dlfcn.h>
 
 uint32_t rt_load_module(const char *name);
 uint32_t rt_module_export(uint32_t base, uint32_t name_or_ord);
@@ -91,6 +92,16 @@ SHIM(kernel32_GetProcAddress, 2) {
     uint32_t h = ARG(0), name = ARG(1);
     if (rt_module_file(h)) {
         uint32_t a = rt_module_export(h, name);
+        if (!a && h == gimage_base && name >= 0x10000) {
+            // the exe's namespace (Mono's "__Internal" P/Invoke library in full-AOT mode): the Windows API shims
+            const char *n = G2H(name);
+            for (int k = 0; known[k] && !a; k++) {
+                char sym[300]; snprintf(sym, sizeof sym, "I_%s_%s", known[k], n);
+                gfn f = (gfn)dlsym(RTLD_DEFAULT, sym);
+                if (f) { char *label = malloc(strlen(sym) + 1); strcpy(label, sym + 2); a = rt_host_fn(f, label); }
+            }
+            if (a) return a;
+        }
         if (!a) { LAST_ERROR = 127; if (rt_verbose && name >= 0x10000) rt_log("[rt] GetProcAddress(%s, %s): not exported", rt_module_file(h), (const char *)G2H(name)); }
         return a;
     }
@@ -98,6 +109,11 @@ SHIM(kernel32_GetProcAddress, 2) {
     if (name < 0x10000) { rt_log("[rt] GetProcAddress(%s, #%u): ordinals of Windows DLLs are not supported", dll ? dll : "?", name); LAST_ERROR = 127; return 0; }
     const char *n = G2H(name);
     gfn f = rt_import_by_name(dll, n);
+    if (!f && dll) {   // a shim no image imports (P/Invoke, late binding): by its symbol, I_<dll>_<name>
+        char sym[300]; snprintf(sym, sizeof sym, "I_%s_%s", dll, n);
+        for (char *p = sym + 2; *p && *p != '_'; p++) if (*p == '-' || *p == '.') *p = '_';
+        f = (gfn)dlsym(RTLD_DEFAULT, sym);
+    }
     if (!f) {
         if (rt_verbose || getenv("RT_GPA_TRACE")) rt_log("[rt] GetProcAddress(%s, %s): not implemented", dll ? dll : "?", n);
         LAST_ERROR = 127; return 0;

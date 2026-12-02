@@ -264,7 +264,9 @@ static const char *func_name(uint32_t a, char *buf, size_t n) {
     return buf;
 }
 
-static void guest_backtrace(CPU *c) {
+void rt_guest_backtrace(CPU *c);
+static void guest_backtrace(CPU *c) { rt_guest_backtrace(c); }
+void rt_guest_backtrace(CPU *c) {
     char b[96];
     fprintf(stderr, "[rt]   in %s  eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x\n",
             func_name(c->fn, b, sizeof b), c->eax, c->ecx, c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
@@ -300,6 +302,18 @@ void call_ind_slow(CPU *c, uint32_t t) {
     extern volatile int rt_quitting;
     if (rt_quitting && !md) { fprintf(stderr, "[rt] the game is shutting down: exiting\n"); exit(0); }
     abort();
+}
+
+// `ret` in code that stores a jump target where its return address was (translator --ret-may-jump): a return
+// address points after a call, never at the start of a function, so a popped function start (or code made at run
+// time) is a jump there, which then returns for this frame
+int rt_jump_target(uint32_t t) {
+    const RtModule *md = module_at(t);
+    int jump = md ? func_index(&md->m, t, 1) >= 0 : (t >= 0x01000000u && t < HOSTFN_BASE);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("RT_RETJUMP_TRACE") != NULL;
+    if (trace) rt_log("[rt] trampoline ret: %s 0x%x", jump ? "jump to" : "return to", t);
+    return jump;
 }
 
 void bad_insn(CPU *c, uint32_t a, const char *what) {

@@ -156,6 +156,7 @@ static inline __attribute__((always_inline)) void call_ind(CPU *c, uint32_t t) {
     }
     call_ind_slow(c, t);
 }
+int rt_jump_target(uint32_t t);   // a `ret` (translator --ret-may-jump) that pops this address jumps there (rt32.c)
 void bad_insn(CPU *c, uint32_t addr, const char *what);
 void bad_jump(CPU *c, uint32_t target, uint32_t from);
 void missing_func(CPU *c, uint32_t target, uint32_t from);

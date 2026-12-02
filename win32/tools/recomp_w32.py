@@ -500,6 +500,10 @@ class FuncGen:
             e("PUSH(c, C.ebp); C.ebp = C.esp; C.esp -= %du;" % n); return
         if m == "ret":
             n = ops[0].imm if ops else 0
+            if self.addr in RET_MAY_JUMP:
+                # code that stores a target where its return address was and `ret`s to it (Mono's generic
+                # trampolines): when the popped address starts a function, it is a jump there (rt32.c)
+                e("{ uint32_t t = rds32(C.esp); C.esp += %du; if (rt_jump_target(t)) call_ind(c, t); return; }" % (4 + n)); return
             e("C.esp += %d; return;" % (4 + n)); return
         if m == "call":
             self.call(i, ops[0], nxt); return
@@ -1238,38 +1242,43 @@ class Translator:
                 weak.add(a); return True
             return False
         starts = {pe.entry}
-        # a DLL's exports, and roots the project lists (--roots: code reached only through tables the translator
-        # can't read, e.g. offsets from a symbol)
-        starts |= {v for v in pe.exports.values() if pe.is_code(v)}
-        starts |= {v for v in EXTRA_ROOTS if pe.is_code(v)}
-        # a DLL's relocations: every fixed-up word outside the code that points into the code is a code pointer
-        # (initializer tables, callbacks, vtables, exception scope tables), whatever its alignment
-        # Inside the code they also are jump table entries and instruction operands: there, only a target that
-        # opens a frame (push ebp ; mov ebp, esp, after an optional mov edi, edi) counts (function pointer tables
-        # MSVC places in .text, next to the code that uses them)
-        for r in pe.relocs:
-            try: v = pe.u32(r)
-            except (KeyError, StopIteration): continue
-            if not pe.is_code(v): continue
-            if not pe.is_code(r): starts.add(v); continue
-            try: head = pe.read(v, 5)
-            except (KeyError, StopIteration): continue
-            if head[:3] == b"\x55\x8b\xec" or head == b"\x8b\xff\x55\x8b\xec": starts.add(v)
-        # code pointers in data
-        aligned = []   # 16-byte aligned code pointers that failed the boundary test: (table index, value)
-        words = []
-        for name, va, vs, fo, fs, ch in pe.sections:
-            if ch & 0x20000000 or name in (".rsrc", ".reloc", ".bind"): continue
-            blob = pe.read(va, min(vs, fs) if fs else 0)
-            for o in range(0, len(blob) - 3, 4):
-                v = struct.unpack_from("<I", blob, o)[0]
-                words.append(v)
-                if pe.text_lo <= v < pe.text_hi and boundary(v): starts.add(v)
-                elif pe.text_lo <= v < pe.text_hi and v % 16 == 0 and pe.is_code(v): aligned.append((len(words) - 1, v))
-        # an aligned code pointer next to known function pointers in the same table is a vtable entry too, even when
-        # no padding precedes the function (it can follow the previous function's inline switch table)
-        for i, v in aligned:
-            if (i > 0 and words[i - 1] in starts) or (i + 1 < len(words) and words[i + 1] in starts): starts.add(v)
+        if ROOTS_ONLY:
+            # --roots-only: the project knows every entry (code generated with symbols, e.g. Mono's AOT images, whose
+            # .text also holds data tables): no guessing from exports, relocations or data words
+            starts |= {v for v in EXTRA_ROOTS if pe.is_code(v)}
+        if not ROOTS_ONLY:
+            # a DLL's exports, and roots the project lists (--roots: code reached only through tables the translator
+            # can't read, e.g. offsets from a symbol)
+            starts |= {v for v in pe.exports.values() if pe.is_code(v)}
+            starts |= {v for v in EXTRA_ROOTS if pe.is_code(v)}
+            # a DLL's relocations: every fixed-up word outside the code that points into the code is a code pointer
+            # (initializer tables, callbacks, vtables, exception scope tables), whatever its alignment
+            # Inside the code they also are jump table entries and instruction operands: there, only a target that
+            # opens a frame (push ebp ; mov ebp, esp, after an optional mov edi, edi) counts (function pointer tables
+            # MSVC places in .text, next to the code that uses them)
+            for r in pe.relocs:
+                try: v = pe.u32(r)
+                except (KeyError, StopIteration): continue
+                if not pe.is_code(v): continue
+                if not pe.is_code(r): starts.add(v); continue
+                try: head = pe.read(v, 5)
+                except (KeyError, StopIteration): continue
+                if head[:3] == b"\x55\x8b\xec" or head == b"\x8b\xff\x55\x8b\xec": starts.add(v)
+            # code pointers in data
+            aligned = []   # 16-byte aligned code pointers that failed the boundary test: (table index, value)
+            words = []
+            for name, va, vs, fo, fs, ch in pe.sections:
+                if ch & 0x20000000 or name in (".rsrc", ".reloc", ".bind"): continue
+                blob = pe.read(va, min(vs, fs) if fs else 0)
+                for o in range(0, len(blob) - 3, 4):
+                    v = struct.unpack_from("<I", blob, o)[0]
+                    words.append(v)
+                    if pe.text_lo <= v < pe.text_hi and boundary(v): starts.add(v)
+                    elif pe.text_lo <= v < pe.text_hi and v % 16 == 0 and pe.is_code(v): aligned.append((len(words) - 1, v))
+            # an aligned code pointer next to known function pointers in the same table is a vtable entry too, even when
+            # no padding precedes the function (it can follow the previous function's inline switch table)
+            for i, v in aligned:
+                if (i > 0 and words[i - 1] in starts) or (i + 1 < len(words) and words[i + 1] in starts): starts.add(v)
         n_data = len(starts)
         # closure over direct calls / tail jumps / immediates, following each function's flow
         IMM = re.compile(r"0x([0-9a-f]{6,8})\b")
@@ -1321,7 +1330,7 @@ class Translator:
                                     except (KeyError, StopIteration): break
                                     if not pe.is_code(v) or abs(v - ia) > 0x40000: break
                                     stack.append(v)
-                    else:
+                    elif not ROOTS_ONLY:
                         for m_ in IMM.finditer(opst):
                             v = int(m_.group(1), 16)
                             if mn not in ("push", "mov", "lea") or not pe.text_lo <= v < pe.text_hi or v in starts: continue
@@ -1343,6 +1352,8 @@ class Translator:
 TR = None
 NATIVE, PROBES, PATCHES = {}, {}, {}
 EXTRA_ROOTS = set()
+ROOTS_ONLY = False
+RET_MAY_JUMP = set()   # --ret-may-jump FILE: functions whose `ret` may be a jump to a pushed target
 
 
 def _work(chunk):
@@ -1393,6 +1404,12 @@ def main():
         for line in open(opt("--probes")):
             line = line.strip()
             if line and not line.startswith("#"): a, code = line.split(None, 1); PROBES.setdefault(int(a, 16), []).append(code)
+    global ROOTS_ONLY
+    ROOTS_ONLY = "--roots-only" in args
+    if opt("--ret-may-jump"):
+        for line in open(opt("--ret-may-jump")):
+            line = line.split("#")[0].split()
+            if line: RET_MAY_JUMP.add(int(line[0], 16))
     if opt("--roots"):
         for line in open(opt("--roots")):
             line = line.split("#")[0].split()

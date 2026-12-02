@@ -36,7 +36,7 @@ gen:
 
 GEN_SRC = $(sort $(wildcard $(GEN_DIR)/code_*.c)) $(GEN_DIR)/tables.c
 GEN_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(GEN_SRC))
-W32_HDR = $(wildcard $(W32)/runtime/*.h)
+W32_HDR = $(wildcard $(W32)/runtime/*.h $(W32)/runtime/*.inc)
 $(BUILD)/$(GEN_DIR)/%.o: $(GEN_DIR)/%.c $(W32)/runtime/cpu32.h $(W32)/runtime/tables32.h
 	@mkdir -p $(dir $@)
 	$(CC) $(GEN_CFLAGS) -c $< -o $@
@@ -60,7 +60,7 @@ $(BUILD)/lib$(1).a: $$(patsubst %.c,$$(BUILD)/%.o,$$(sort $$(wildcard $(3)/code_
 W32_MODULE_LIBS += $(BUILD)/lib$(1).a
 endef
 
-W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c seh32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
+W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c seh32.c interp32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
 W32_RT_M ?= cocoa32.m mtl_render.m
 # the Direct3D 9 backend: dxvk (default) runs the game's D3D9 calls on DXVK + KosmicKrisp through the d3d9 bridge, for
 # prototyping; none for a game with its own native renderer (no bridge, no DXVK or Vulkan in the build or the app)
@@ -119,7 +119,7 @@ FRAMEWORKS ?= -framework CoreFoundation -framework AppKit -framework QuartzCore 
 # the modules' libraries are listed after this file is included (second expansion sees them)
 .SECONDEXPANSION:
 $(BUILD)/$(APP_NAME): $(BUILD)/libgame.a $(RT_OBJ) $(GAME_OBJ) $(SM3MSL_RT) $$(W32_MODULE_LIBS)
-	$(CC) $(ARCH) $(RT_OBJ) $(GAME_OBJ) $(BUILD)/libgame.a $(W32_MODULE_LIBS) $(SM3MSL_RT) $(FFMPEG_LIBS) $(FRAMEWORKS) -lc++ -o $@
+	$(CC) $(ARCH) -Wl,-export_dynamic $(RT_OBJ) $(GAME_OBJ) $(BUILD)/libgame.a $(W32_MODULE_LIBS) $(SM3MSL_RT) $(FFMPEG_LIBS) $(FRAMEWORKS) -lc++ -o $@
 boot: $(BUILD)/$(APP_NAME) $(D3D9_LIB)
 runtime: $(RT_OBJ) $(GAME_OBJ)
 

@@ -47,8 +47,26 @@ SHIM(kernel32_SetErrorMode, 1) { static uint32_t mode; uint32_t old = mode; mode
 SHIM(kernel32_SetHandleCount, 1) { return ARG(0); }
 SHIM(kernel32_OutputDebugStringW, 1) { char s[1024]; wtou(ARG(0), s, sizeof s); rt_log("[debug] %s", s); return 0; }
 SHIM(kernel32_OutputDebugStringA, 1) { rt_log("[debug] %s", STR(0) ? STR(0) : ""); return 0; }
-SHIM(kernel32_FormatMessageW, 7) { LAST_ERROR = 317; return 0; }   // ERROR_MR_MID_NOT_FOUND
-SHIM(kernel32_FormatMessageA, 7) { LAST_ERROR = 317; return 0; }
+// FormatMessage(flags, source, id, lang, buffer, size, args): system messages are "Windows error <id>." (the
+// text matters to nobody, but runtimes assert that one comes back); FORMAT_MESSAGE_ALLOCATE_BUFFER (0x100) stores
+// a LocalAlloc'ed buffer through `buffer`
+static uint32_t format_message(CPU *c, int wide) {
+    uint32_t flags = ARG(0), id = ARG(2), buf = ARG(4), n = ARG(5);
+    if (!(flags & 0x1000)) { LAST_ERROR = 317; return 0; }   // only FORMAT_MESSAGE_FROM_SYSTEM
+    char msg[64]; snprintf(msg, sizeof msg, "Windows error %u.", id);
+    uint32_t len = (uint32_t)strlen(msg), unit = wide ? 2 : 1;
+    if (flags & 0x100) {
+        uint32_t p = gcalloc(len + 1 > n ? len + 1 : n, unit);
+        if (wide) put_w(p, len + 1, msg); else put_a(p, len + 1, msg);
+        wr32(buf, p);
+        return len;
+    }
+    if (len + 1 > n) { LAST_ERROR = 122; return 0; }
+    if (wide) put_w(buf, n, msg); else put_a(buf, n, msg);
+    return len;
+}
+SHIM(kernel32_FormatMessageW, 7) { return format_message(c, 1); }
+SHIM(kernel32_FormatMessageA, 7) { return format_message(c, 0); }
 SHIM(kernel32_UnhandledExceptionFilter, 1) { return 0; }   // EXCEPTION_CONTINUE_SEARCH
 SHIM(kernel32_GetTickCount, 0) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);

@@ -24,6 +24,7 @@ SHIM(kernel32_RemoveVectoredExceptionHandler, 1) {
 }
 SHIM(kernel32_RaiseException, 4) {
     rt_log("[seh] RaiseException(0x%x, flags 0x%x, %u args) from 0x%x: not supported yet", ARG(0), ARG(1), ARG(2), rd32(c->esp));
+    void rt_guest_backtrace(CPU *c); rt_guest_backtrace(c);
     rt_fatal("unhandled guest exception 0x%x", ARG(0));
 }
 SHIM(kernel32_RtlUnwind, 4) { rt_fatal("RtlUnwind is not supported yet (from 0x%x)", rd32(c->esp)); }
