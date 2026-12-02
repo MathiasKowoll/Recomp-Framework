@@ -111,7 +111,10 @@ static void module_path(uint32_t h, char *out, size_t n) {
     const char *f = (!h || h == gimage_base) ? rt_game.exe : rt_module_file(h);
     if (!f) { const char *o = os_name(h); snprintf(out, n, "C:\\windows\\system32\\%s.dll", o ? o : "unknown"); return; }
     const char *b = f; for (const char *p = f; *p; p++) if (*p == '/') b = p + 1;
-    snprintf(out, n, "%s\\%s", rt_game.win_dir, b);
+    // DLLs sit beside the exe (rt_game.exe may name a subfolder, e.g. "bin\\game.exe")
+    const char *exe = rt_game.exe, *sep = strrchr(exe, '\\');
+    if (f != rt_game.exe && sep) snprintf(out, n, "%s\\%.*s\\%s", rt_game.win_dir, (int)(sep - exe), exe, b);
+    else snprintf(out, n, "%s\\%s", rt_game.win_dir, b);
 }
 SHIM(kernel32_GetModuleFileNameA, 3) {
     char p[600]; module_path(ARG(0), p, sizeof p);

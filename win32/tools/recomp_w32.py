@@ -205,7 +205,13 @@ class FuncGen:
         na, nb = REG.get(self.tr.md.reg_name(a)), REG.get(self.tr.md.reg_name(b))
         return na and nb and na[0] == nb[0]
 
-    def read_table(self, ta, lim, bound):
+    def read_table(self, ta, lim, bound, first=True):
+        if first:
+            tbl = self.read_table(ta, lim, bound, False)
+            # index 0 can be impossible, and its slot overlap the jump's own bytes: MSVC's memcpy does
+            # `and eax, 3 ; jmp [eax*4 + table]` on a misaligned destination (eax = 1..3)
+            if not tbl: tbl = self.read_table(ta + 4, lim - 1 if lim else lim, bound, False)
+            return tbl
         tbl, n = [], 0
         while n < lim:
             try: t = self.pe.u32(ta + 4 * n)
@@ -217,6 +223,14 @@ class FuncGen:
                 if bound: continue   # a case that leaves the function (tail call): not a label
                 break
             tbl.append(t)
+        if not tbl or not bound:
+            # an index can be negative: MSVC's memcpy jumps through [ecx*4 + table] with ecx = -4..-1 after
+            # `sub ecx, 4 ; jb`, reaching the entries just before the table. Take preceding words that are labels too.
+            for k in range(1, 9):
+                try: t = self.pe.u32(ta - 4 * k)
+                except (KeyError, StopIteration): break
+                if not self.pe.is_code(t) or not self.in_region(t): break
+                tbl.append(t)
         return tbl
 
     def jump_table(self, seen, i):
@@ -1230,11 +1244,17 @@ class Translator:
         starts |= {v for v in EXTRA_ROOTS if pe.is_code(v)}
         # a DLL's relocations: every fixed-up word outside the code that points into the code is a code pointer
         # (initializer tables, callbacks, vtables, exception scope tables), whatever its alignment
+        # Inside the code they also are jump table entries and instruction operands: there, only a target that
+        # opens a frame (push ebp ; mov ebp, esp, after an optional mov edi, edi) counts (function pointer tables
+        # MSVC places in .text, next to the code that uses them)
         for r in pe.relocs:
-            if pe.is_code(r): continue
             try: v = pe.u32(r)
             except (KeyError, StopIteration): continue
-            if pe.is_code(v): starts.add(v)
+            if not pe.is_code(v): continue
+            if not pe.is_code(r): starts.add(v); continue
+            try: head = pe.read(v, 5)
+            except (KeyError, StopIteration): continue
+            if head[:3] == b"\x55\x8b\xec" or head == b"\x8b\xff\x55\x8b\xec": starts.add(v)
         # code pointers in data
         aligned = []   # 16-byte aligned code pointers that failed the boundary test: (table index, value)
         words = []
@@ -1288,8 +1308,16 @@ class Translator:
                             m_ = re.search(r"\*\s*4\s*\+\s*0x([0-9a-f]+)\]", opst)
                             if m_:   # jump table: follow entries while they look like code near the jump
                                 ta = int(m_.group(1), 16)
+                                try:
+                                    if not pe.is_code(pe.u32(ta)): ta += 4   # index 0 impossible (see read_table)
+                                except (KeyError, StopIteration): pass
                                 for k in range(1024):
                                     try: v = pe.u32(ta + 4 * k)
+                                    except (KeyError, StopIteration): break
+                                    if not pe.is_code(v) or abs(v - ia) > 0x40000: break
+                                    stack.append(v)
+                                for k in range(1, 9):   # entries before the table (negative indices, see read_table)
+                                    try: v = pe.u32(ta - 4 * k)
                                     except (KeyError, StopIteration): break
                                     if not pe.is_code(v) or abs(v - ia) > 0x40000: break
                                     stack.append(v)
