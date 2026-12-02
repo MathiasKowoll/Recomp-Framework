@@ -55,6 +55,7 @@ uint32_t rt_module_of(uint32_t a);           // the translated module holding gu
 extern void (*rt_on_module_load)(const char *file, uint32_t base);
 void rt_thread_dll_notify(int reason);        // DLL_THREAD_ATTACH (2) / DLL_THREAD_DETACH (3) to the loaded DLLs
 int rt_module_no_thread_calls(uint32_t base); // DisableThreadLibraryCalls
+void rt_tls_pin(uint32_t ret, uint32_t slot);  // the TlsAlloc returning to guest address `ret` gets TLS index `slot`
 
 // guest address space
 uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot);   // VirtualAlloc-like; 0 on failure

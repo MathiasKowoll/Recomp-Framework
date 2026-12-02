@@ -128,15 +128,31 @@ static uint32_t tls_slot(uint32_t i, int create) {
     if (!ex) { if (!create) return 0; ex = gcalloc(1024, 4); wr32(teb + 0xF94, ex); }
     return ex + 4 * (i - 64);
 }
+// Pinned slots (rt_tls_pin): a TlsAlloc returning to `ret` gets `slot`, and the other TlsAllocs leave those slots
+// alone. Code compiled ahead of time can have a slot's index built in (Mono's AOT code reads its current thread from
+// fs:[0x18] + 0xE10 + 4 * index, the index it had when it compiled), so the runtime must hand out the same one.
+#define TLS_PINS 32
+static struct { uint32_t ret, slot; } tls_pins[TLS_PINS];
+static int ntls_pins;
+static uint8_t tls_pinned[TLS_MAX];
+void rt_tls_pin(uint32_t ret, uint32_t slot) {
+    if (ntls_pins == TLS_PINS || slot >= TLS_MAX) rt_fatal("rt_tls_pin: too many pins or slot %u", slot);
+    tls_pins[ntls_pins].ret = ret; tls_pins[ntls_pins].slot = slot; ntls_pins++;
+    tls_pinned[slot] = 1;
+}
 SHIM(kernel32_TlsAlloc, 0) {
+    uint32_t ra = rd32(c->esp), got = 0xFFFFFFFFu;
     pthread_mutex_lock(&tls_mu);
-    for (uint32_t i = 0; i < TLS_MAX; i++) if (!tls_used[i]) {
-        tls_used[i] = 1; pthread_mutex_unlock(&tls_mu);
-        uint32_t s = tls_slot(i, 1); wr32(s, 0);
-        return i;
-    }
+    for (int k = 0; k < ntls_pins; k++) if (tls_pins[k].ret == ra && !tls_used[tls_pins[k].slot]) { got = tls_pins[k].slot; break; }
+    if (got == 0xFFFFFFFFu) for (uint32_t i = 0; i < TLS_MAX; i++) if (!tls_used[i] && !tls_pinned[i]) { got = i; break; }
+    if (got != 0xFFFFFFFFu) tls_used[got] = 1;
     pthread_mutex_unlock(&tls_mu);
-    LAST_ERROR = 8; return 0xFFFFFFFFu;   // TLS_OUT_OF_INDEXES
+    if (got == 0xFFFFFFFFu) { LAST_ERROR = 8; return 0xFFFFFFFFu; }   // TLS_OUT_OF_INDEXES
+    wr32(tls_slot(got, 1), 0);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("RT_TLS_TRACE") != NULL;
+    if (trace) rt_log("[k32] TlsAlloc -> %u (from 0x%x, module 0x%x)", got, ra, rt_module_of(ra));
+    return got;
 }
 SHIM(kernel32_TlsFree, 1) { if (ARG(0) < TLS_MAX) tls_used[ARG(0)] = 0; return 1; }
 SHIM(kernel32_TlsGetValue, 1) {
@@ -150,7 +166,7 @@ SHIM(kernel32_TlsSetValue, 2) {
 }
 // fiber-local storage as plain TLS (no fibers here)
 SHIM(kernel32_FlsAlloc, 1) { pthread_mutex_lock(&tls_mu);
-    for (uint32_t i = 0; i < TLS_MAX; i++) if (!tls_used[i]) { tls_used[i] = 1; pthread_mutex_unlock(&tls_mu); wr32(tls_slot(i, 1), 0); return i; }
+    for (uint32_t i = 0; i < TLS_MAX; i++) if (!tls_used[i] && !tls_pinned[i]) { tls_used[i] = 1; pthread_mutex_unlock(&tls_mu); wr32(tls_slot(i, 1), 0); return i; }
     pthread_mutex_unlock(&tls_mu); return 0xFFFFFFFFu; }
 SHIM(kernel32_FlsFree, 1) { if (ARG(0) < TLS_MAX) tls_used[ARG(0)] = 0; return 1; }
 SHIM(kernel32_FlsGetValue, 1) { uint32_t s = ARG(0) < TLS_MAX ? tls_slot(ARG(0), 0) : 0; return s ? rd32(s) : 0; }
