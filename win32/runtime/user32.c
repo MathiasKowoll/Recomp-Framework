@@ -70,7 +70,10 @@ static uint32_t create_window(CPU *c, int wide) {
     snprintf(w->title, sizeof w->title, "%s", t);
     uint32_t h = HWND_OF(i);
     rt_log("[user32] CreateWindow \"%s\" class %s %dx%d -> 0x%x", t, cname, w->w, w->h, h);
-    if (!(style & 0x40000000u)) {   // top-level (not WS_CHILD)
+    // top-level (not WS_CHILD); RT_HEADLESS=1 (e.g. a game's -batchmode run) keeps it off the screen
+    static int headless = -1;
+    if (headless < 0) headless = getenv("RT_HEADLESS") != NULL;
+    if (!(style & 0x40000000u) && !headless) {
         extern uint64_t rt_last_surface_hwnd;
         w->layer = rt_cocoa_create_window(h, t, w->w, w->h);
         rt_last_surface_hwnd = h;
@@ -159,6 +162,7 @@ SHIM(user32_PostQuitMessage, 1) {
     rt_post_message(0, 0x0012, ARG(0), 0); return 0;
 }
 SHIM(user32_GetForegroundWindow, 0) { for (int i = 1; i < 64; i++) if (wnds[i].used) return HWND_OF(i); return 0; }
+SHIM(user32_GetActiveWindow, 0) { for (int i = 1; i < 64; i++) if (wnds[i].used) return HWND_OF(i); return 0; }
 SHIM(user32_FindWindowW, 2) { return 0; }
 SHIM(user32_IsIconic, 1) { return 0; }
 SHIM(user32_GetWindowThreadProcessId, 2) { if (ARG(1)) wr32(ARG(1), 0x10); return 0x100; }

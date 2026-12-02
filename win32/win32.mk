@@ -47,20 +47,22 @@ $(BUILD)/libgame.a: $(GEN_OBJ)
 # rt_register_module(&gmod_NAME, "file.dll") before rt_init):
 #   $(eval $(call W32_MODULE,NAME,IMAGE,GEN_DIR,TRANSLATOR OPTIONS))
 # adds the targets gen-NAME and $(BUILD)/libNAME.a, linked into the binary
+# (MODBUILD: where the modules' objects go, by default BUILD; several binaries of one project can share them)
 W32_MODULE_LIBS =
+MODBUILD ?= $(BUILD)
 define W32_MODULE
 gen-$(1):
 	$$(TRANSLATE) $(2) $(3) --module $(1) $(4)
 .PHONY: gen-$(1)
-$(BUILD)/$(3)/%.o: $(3)/%.c $$(W32)/runtime/cpu32.h $$(W32)/runtime/tables32.h
+$(MODBUILD)/$(3)/%.o: $(3)/%.c $$(W32)/runtime/cpu32.h $$(W32)/runtime/tables32.h
 	@mkdir -p $$(dir $$@)
 	$$(CC) $$(GEN_CFLAGS) -c $$< -o $$@
-$(BUILD)/lib$(1).a: $$(patsubst %.c,$$(BUILD)/%.o,$$(sort $$(wildcard $(3)/code_*.c)) $(3)/tables.c)
+$(MODBUILD)/lib$(1).a: $$(patsubst %.c,$$(MODBUILD)/%.o,$$(sort $$(wildcard $(3)/code_*.c)) $(3)/tables.c)
 	rm -f $$@; ar rcs $$@ $$^
-W32_MODULE_LIBS += $(BUILD)/lib$(1).a
+W32_MODULE_LIBS += $(MODBUILD)/lib$(1).a
 endef
 
-W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c seh32.c interp32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
+W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c api_unity.c seh32.c interp32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
 W32_RT_M ?= cocoa32.m mtl_render.m
 # the Direct3D 9 backend: dxvk (default) runs the game's D3D9 calls on DXVK + KosmicKrisp through the d3d9 bridge, for
 # prototyping; none for a game with its own native renderer (no bridge, no DXVK or Vulkan in the build or the app)

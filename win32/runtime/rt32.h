@@ -51,12 +51,16 @@ CPU *rt_cpu(void);                              // the calling thread's CPU
 void rt_register_module(const GModule *m, const char *file);
 uint32_t rt_load_module(const char *name);   // LoadLibrary of a translated DLL: its handle, 0 if none has that name
 uint32_t rt_module_of(uint32_t a);           // the translated module holding guest address a (0: none)
+// set by the game: called when a translated DLL has been mapped, before its DllMain (e.g. to set a variable in it)
+extern void (*rt_on_module_load)(const char *file, uint32_t base);
+void rt_thread_dll_notify(int reason);        // DLL_THREAD_ATTACH (2) / DLL_THREAD_DETACH (3) to the loaded DLLs
+int rt_module_no_thread_calls(uint32_t base); // DisableThreadLibraryCalls
 
 // guest address space
 uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot);   // VirtualAlloc-like; 0 on failure
 int gvm_free(uint32_t addr);
 int gvm_protect(uint32_t addr, uint32_t size, uint32_t prot);
-int gvm_query(uint32_t addr, uint32_t *base, uint32_t *size, uint32_t *state, uint32_t *prot);
+int gvm_query(uint32_t addr, uint32_t *base, uint32_t *size, uint32_t *state, uint32_t *prot, uint32_t *alloc_base);
 uint32_t gmalloc(uint32_t n);
 uint32_t gcalloc(uint32_t n, uint32_t sz);
 uint32_t grealloc(uint32_t p, uint32_t n);
@@ -76,6 +80,9 @@ typedef struct RtThread {
     uint32_t last_error;
     pthread_t pt;
     uint32_t handle;
+    // SuspendThread (kernel32_ext.inc): the request and the thread's answer from its signal handler
+    volatile int suspend_count, suspended;
+    uint32_t suspend_esp;   // the esp GetThreadContext reports: below a copy of the host registers and stack
 } RtThread;
 RtThread *rt_thread(void);
 #define LAST_ERROR (rt_thread()->last_error)

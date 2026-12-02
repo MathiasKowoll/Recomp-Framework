@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <execinfo.h>
+#include <dlfcn.h>
+#include <sys/ucontext.h>
 
 int rt_verbose;
 static pthread_mutex_t log_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -115,15 +117,44 @@ int gvm_protect(uint32_t addr, uint32_t size, uint32_t prot) {
     return mprotect(G2H(a0), (size_t)(a1 - a0), host_prot(prot)) == 0;
 }
 
-int gvm_query(uint32_t addr, uint32_t *base, uint32_t *size, uint32_t *state, uint32_t *prot) {
-    if (addr < VM_LO || addr >= VM_HI) { *base = addr & ~0xFFFFu; *size = VM_GRAN; *state = 0x10000; *prot = 1; return 1; }   // MEM_FREE
+// Inside an allocation the answer is the run of pages around addr with one host protection, as Windows reports a
+// run of pages with the same state: a page that is only reserved is PROT_NONE and reads as MEM_RESERVE. A
+// conservative GC walks down from a stack with VirtualQuery while the pages are committed read-write, and reads
+// what it found (Mono's Boehm GC_get_stack_min), so reserved pages reported as committed are read and fault.
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+// the host map entry holding guest address a: its read/write protection and guest range (-1: none)
+static int host_region(uint32_t a, uint32_t *r0, uint32_t *r1) {
+    mach_vm_address_t ra = (mach_vm_address_t)GUEST_BASE + a, want = ra;
+    mach_vm_size_t rs = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+    if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS || ra > want) return -1;
+    uint64_t g0 = ra - GUEST_BASE, g1 = g0 + rs;
+    *r0 = (uint32_t)g0; *r1 = g1 > 0xFFFFF000ull ? 0xFFFFF000u : (uint32_t)g1;
+    return info.protection & (VM_PROT_READ | VM_PROT_WRITE);
+}
+int gvm_query(uint32_t addr, uint32_t *base, uint32_t *size, uint32_t *state, uint32_t *prot, uint32_t *alloc_base) {
+    if (addr < VM_LO || addr >= VM_HI) { *base = addr & ~0xFFFFu; *size = VM_GRAN; *state = 0x10000; *prot = 1; *alloc_base = 0; return 1; }   // MEM_FREE
     uint32_t u = (addr - VM_LO) / VM_GRAN;
     if (!vm_owner[u]) {
         uint32_t e = u; while (e < VM_UNITS && !vm_owner[e]) e++;
-        *base = VM_LO + u * VM_GRAN; *size = (e - u) * VM_GRAN; *state = 0x10000; *prot = 1; return 1;
+        *base = VM_LO + u * VM_GRAN; *size = (e - u) * VM_GRAN; *state = 0x10000; *prot = 1; *alloc_base = 0; return 1;
     }
     uint32_t f = vm_owner[u] - 1;
-    *base = VM_LO + f * VM_GRAN; *size = vm_len[f] * VM_GRAN; *state = 0x1000; *prot = vm_commit_prot[f] ? vm_commit_prot[f] : 4;
+    uint32_t a0 = VM_LO + f * VM_GRAN, a1 = a0 + vm_len[f] * VM_GRAN, cprot = vm_commit_prot[f] ? vm_commit_prot[f] : 4;
+    *alloc_base = a0;
+    // the host's map entries around addr with the same protection, clipped to the allocation
+    uint32_t page = addr & ~0xFFFu, lo = page, hi = page + 0x1000, r0, r1;
+    int hp = host_region(page, &r0, &r1);
+    if (hp < 0) hp = 0;
+    else {
+        lo = r0 > a0 ? r0 : a0; hi = r1 < a1 ? r1 : a1;
+        while (lo > a0 && host_region(lo - 1, &r0, &r1) == hp) lo = r0 > a0 ? r0 : a0;
+        while (hi < a1 && host_region(hi, &r0, &r1) == hp) hi = r1 < a1 ? r1 : a1;
+    }
+    *base = lo; *size = hi - lo;
+    if (hp == 0 && cprot != 1) { *state = 0x2000; *prot = 0; }   // MEM_RESERVE
+    else { *state = 0x1000; *prot = hp == 0 ? 1 : hp == VM_PROT_READ ? 0x02 : cprot == 0x40 ? 0x40 : 0x04; }
     return 1;
 }
 
@@ -231,7 +262,7 @@ uint32_t rt_host_fn(gfn f, const char *name) {
 gfn *rt_fast_dir[65536];
 
 // the images: the exe (module 0) and the DLLs translated beside it (rt_register_module), each loaded on demand
-typedef struct { GModule m; const char *file; int loaded; } RtModule;
+typedef struct { GModule m; const char *file; int loaded, no_thread_calls; } RtModule;
 #define MAXMODS 64
 static RtModule mods[MAXMODS];
 static int nmods;
@@ -271,7 +302,9 @@ void rt_guest_backtrace(CPU *c) {
     fprintf(stderr, "[rt]   in %s  eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x\n",
             func_name(c->fn, b, sizeof b), c->eax, c->ecx, c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
     fprintf(stderr, "[rt]   stack:");
-    for (int k = 0; k < 32; k++) {
+    static int words = -1;   // RT_BT_WORDS: how many stack words to scan for return addresses (32)
+    if (words < 0) words = getenv("RT_BT_WORDS") ? atoi(getenv("RT_BT_WORDS")) : 32;
+    for (int k = 0; k < words; k++) {
         uint32_t a = c->esp + 4 * k;
         if (a < c->stack_lo || a + 4 > c->stack_hi) break;
         uint32_t v = rds32(a);
@@ -463,7 +496,7 @@ RtThread *rt_thread_new(uint32_t stack_size) {
     c->fsbase = rt_teb_alloc(t, c->stack_lo, c->stack_hi);
     return t;
 }
-void rt_thread_attach(RtThread *t) { pthread_setspecific(thread_key, t); }
+void rt_thread_attach(RtThread *t) { t->pt = pthread_self(); pthread_setspecific(thread_key, t); }
 
 uint32_t guest_call(CPU *c, uint32_t addr, int nargs, const uint32_t *args) {
     uint32_t esp0 = c->esp;
@@ -476,13 +509,36 @@ uint32_t guest_call(CPU *c, uint32_t addr, int nargs, const uint32_t *args) {
 
 // ---------------- crash reporting ----------------
 static void crash_handler(int sig, siginfo_t *si, void *uc) {
-    (void)uc;
     uintptr_t fa = (uintptr_t)si->si_addr;
     CPU *c = rt_cpu();
     fprintf(stderr, "\n[rt] signal %d at host address %p", sig, si->si_addr);
-    if (fa >= GUEST_BASE && fa < GUEST_BASE + (1ull << 32)) fprintf(stderr, " (guest 0x%x)", (uint32_t)(fa - GUEST_BASE));
+    if (fa >= GUEST_BASE && fa < GUEST_BASE + (1ull << 32)) {
+        uint32_t ga = (uint32_t)(fa - GUEST_BASE), b, sz, st, pr, ab;
+        fprintf(stderr, " (guest 0x%x)", ga);
+        if (!module_at(ga) && gvm_query(ga, &b, &sz, &st, &pr, &ab))
+            fprintf(stderr, "\n[rt]   memory there: %s, run 0x%x+0x%x, allocation at 0x%x", st == 0x10000 ? "free" : st == 0x2000 ? "reserved" : "committed", b, sz, ab);
+    }
     fprintf(stderr, "\n");
     if (c) guest_backtrace(c);
+    if (c && getenv("RT_CRASH_DUMP")) {   // the memory the guest registers point at (committed only)
+        const char *nm[] = {"eax", "ecx", "edx", "ebx", "esi", "edi", "ebp"};
+        uint32_t v[] = {c->eax, c->ecx, c->edx, c->ebx, c->esi, c->edi, c->ebp};
+        for (int r = 0; r < 7; r++) {
+            uint32_t a = (v[r] & ~3u) - 16, b, sz, st, pr, ab;
+            if (a < 0x10000 || !(module_at(a) || (gvm_query(a, &b, &sz, &st, &pr, &ab) && st == 0x1000 && pr != 1 && a + 64 <= b + sz))) continue;
+            fprintf(stderr, "[rt]   %s-16:", nm[r]);
+            for (int k = 0; k < 16; k++) fprintf(stderr, " %08x", rd32(a + 4 * k));
+            fprintf(stderr, "\n");
+        }
+    }
+    {   // the faulting instruction and its caller: backtrace() starts at the interrupted frame's return address
+        ucontext_t *u = uc;
+        void *pc = (void *)u->uc_mcontext->__ss.__pc, *lr = (void *)u->uc_mcontext->__ss.__lr;
+        Dl_info di;
+        if (dladdr(pc, &di) && di.dli_sname) fprintf(stderr, "[rt]   pc %s+%ld", di.dli_sname, (long)((char *)pc - (char *)di.dli_saddr));
+        if (dladdr(lr, &di) && di.dli_sname) fprintf(stderr, ", lr %s+%ld", di.dli_sname, (long)((char *)lr - (char *)di.dli_saddr));
+        fprintf(stderr, "\n");
+    }
     void *bt[32]; int n = backtrace(bt, 32); backtrace_symbols_fd(bt, n, 2);
     signal(sig, SIG_DFL);
     raise(sig);
@@ -541,6 +597,7 @@ static int basename_match(const char *path, const char *file) {
     return fl == bl + 4 && !strncasecmp(b, f, bl) && !strcasecmp(f + bl, ".dll");
 }
 
+void (*rt_on_module_load)(const char *file, uint32_t base);
 // LoadLibrary of a translated DLL: its image is mapped (once), its imports bound and its DllMain run. Returns the
 // module handle (its base), or 0 if no translated module has that file name.
 uint32_t rt_load_module(const char *name) {
@@ -555,6 +612,7 @@ uint32_t rt_load_module(const char *name) {
     add_dispatch(&md->m);
     bind_imports(&md->m);
     md->loaded = 1;
+    if (rt_on_module_load) rt_on_module_load(md->file, md->m.base);
     pthread_mutex_unlock(&mods_mu);
     rt_log("[rt] loaded %s at 0x%x (%d functions)", md->file, md->m.base, md->m.nfuncs);
     if (md->m.entry && md->m.entry != md->m.base) {   // DllMain(hinst, DLL_PROCESS_ATTACH, NULL)
@@ -564,6 +622,27 @@ uint32_t rt_load_module(const char *name) {
         if (!r) rt_log("[rt] %s: DllMain refused to load (0)", md->file);
     }
     return md->m.base;
+}
+// DllMain(hinst, DLL_THREAD_ATTACH or DLL_THREAD_DETACH, NULL) of every loaded DLL, on the calling thread, the way
+// Windows tells DLLs about a thread starting (before its start routine) and ending. Mono's GC registers threads
+// there: a thread that later calls into managed code (mono_thread_attach) must have been seen by it.
+void rt_thread_dll_notify(int reason) {
+    uint32_t entry[64], base[64]; int n = 0;
+    pthread_mutex_lock(&mods_mu);
+    for (int i = 1; i < nmods && n < 64; i++)
+        if (mods[i].loaded && !mods[i].no_thread_calls && mods[i].m.entry && mods[i].m.entry != mods[i].m.base) {
+            entry[n] = mods[i].m.entry; base[n] = mods[i].m.base; n++;
+        }
+    pthread_mutex_unlock(&mods_mu);
+    CPU *c = rt_cpu();
+    if (!c) return;
+    if (reason == 3) for (int i = n - 1; i >= 0; i--) { uint32_t a[3] = {base[i], 3, 0}; guest_call(c, entry[i], 3, a); }
+    else for (int i = 0; i < n; i++) { uint32_t a[3] = {base[i], (uint32_t)reason, 0}; guest_call(c, entry[i], 3, a); }
+}
+// DisableThreadLibraryCalls(hinst): that DLL gets no thread notifications
+int rt_module_no_thread_calls(uint32_t base) {
+    for (int i = 1; i < nmods; i++) if (mods[i].loaded && mods[i].m.base == base) { mods[i].no_thread_calls = 1; return 1; }
+    return 0;
 }
 // GetModuleHandle of a translated DLL: its handle if it is loaded
 uint32_t rt_module_loaded(const char *name) {
@@ -624,17 +703,18 @@ int rt_vquery(uint32_t a, uint32_t mbi) {
                 }
             }
         }
+        if ((a & ~0xFFFu) > lo) lo = a & ~0xFFFu;   // Windows: the run starts at the page queried
         wr32(mbi + 0, lo); wr32(mbi + 4, m->base); wr32(mbi + 8, 0x80); wr32(mbi + 12, hi - lo);
         wr32(mbi + 16, 0x1000); wr32(mbi + 20, prot); wr32(mbi + 24, 0x1000000);   // MEM_COMMIT, MEM_IMAGE
         return 1;
     }
-    uint32_t base, size, state, prot;
+    uint32_t base, size, state, prot, abase = 0;
     if (a < 0x01000000u) {   // below the allocator's range: free up to the next image (or the range's start)
         uint32_t next = 0x01000000u;
         for (int i = 0; i < nmods; i++) if (mods[i].loaded && mods[i].m.base > a && mods[i].m.base < next) next = mods[i].m.base;
         base = a & ~0xFFFu; size = next - base; state = 0x10000; prot = 1;
     } else {
-        gvm_query(a, &base, &size, &state, &prot);
+        gvm_query(a, &base, &size, &state, &prot, &abase);
         // an image's reserved range that is not loaded yet, or the free run up to the next image
         for (int i = 0; i < nmods; i++) {
             const GModule *m = &mods[i].m;
@@ -642,7 +722,9 @@ int rt_vquery(uint32_t a, uint32_t mbi) {
             else if (mods[i].loaded && m->base > base && m->base < base + size) size = m->base - base;
         }
     }
-    wr32(mbi + 0, base); wr32(mbi + 4, state == 0x10000 ? 0 : base); wr32(mbi + 8, state == 0x10000 ? 0 : 4);
+    // Windows: BaseAddress is the page queried and RegionSize runs from there (a GC takes page + size as a stack's top)
+    if ((a & ~0xFFFu) > base) { size -= (a & ~0xFFFu) - base; base = a & ~0xFFFu; }
+    wr32(mbi + 0, base); wr32(mbi + 4, state == 0x10000 ? 0 : abase); wr32(mbi + 8, state == 0x10000 ? 0 : 4);
     wr32(mbi + 12, size); wr32(mbi + 16, state); wr32(mbi + 20, state == 0x1000 ? prot : 0); wr32(mbi + 24, state == 0x10000 ? 0 : 0x20000);
     return 1;
 }
@@ -702,6 +784,7 @@ int rt_game_main(int argc, char **argv);   // game.c: settings, then rt_run
 #include <libgen.h>
 void rt_init(const char *image_path) {
     if (getenv("RT_WATCH")) rt_watch_addr = (uint32_t)strtoul(getenv("RT_WATCH"), NULL, 16);
+    if (getenv("RT_VERBOSE")) rt_verbose = 1;
     pthread_key_create(&thread_key, NULL);
     { char exe[1024]; uint32_t n = sizeof exe; if (_NSGetExecutablePath(exe, &n) == 0) snprintf(rt_exe_dir, sizeof rt_exe_dir, "%s", dirname(exe)); }
     char found[2048];
@@ -724,6 +807,9 @@ void rt_init(const char *image_path) {
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
     if (!nmods) nmods = 1;
     mods[0] = (RtModule){{"main", gfuncs, ngfuncs, gimports, ngimports, gsections, ngsections, gimage_base, gimage_size, gentry}, rt_game.image, 1};
+    // an exe whose image reaches into the allocator's range keeps that part
+    if (gimage_base + gimage_size > 0x01000000u && !gvm_alloc(0x01000000u, gimage_base + gimage_size - 0x01000000u, 0, 1))
+        rt_fatal("the exe's address range above 0x01000000 is taken");
     // the DLLs' address ranges are kept free for them (they are translated for their own base)
     for (int i = 1; i < nmods; i++)
         if (mods[i].m.base >= 0x01000000u && !gvm_alloc(mods[i].m.base, mods[i].m.size, 0, 1))

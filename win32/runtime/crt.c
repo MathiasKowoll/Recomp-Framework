@@ -433,3 +433,6 @@ RAWSHIM(crt_ceil) { FPUSH(c, ceil(ARGD(0))); }
 RAWSHIM(crt_ldexp) { FPUSH(c, ldexp(ARGD(0), (int)ARG(2))); }
 CSHIM(crt__finite) { return isfinite(ARGD(0)) ? 1 : 0; }
 CSHIM(crt__isnan) { return isnan(ARGD(0)) ? 1 : 0; }
+
+// the formatter for other modules' printf-like shims (user32 wsprintf)
+char *rt_gfmt(const char *fmt, uint32_t ap, int wide) { return gfmt(fmt, ap, wide); }

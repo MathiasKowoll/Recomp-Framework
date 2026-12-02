@@ -71,16 +71,25 @@ void N_null_fault(CPU *c, uint32_t eip, uint32_t addr) {
     raise_guest(c, 0xC0000005u, 0, eip, 2, p);
 }
 SHIM(kernel32_RaiseException, 4) {
-    uint32_t n = ARG(2), p[15];
-    for (uint32_t i = 0; i < n && i < 15; i++) p[i] = rd32(ARG(3) + 4 * i);
+    uint32_t code = ARG(0), flags = ARG(1), n = ARG(2), pa = ARG(3), p[15];
+    for (uint32_t i = 0; i < n && i < 15; i++) p[i] = rd32(pa + 4 * i);
+    // MSVC's SetThreadName: a THREADNAME_INFO {0x1000, name, thread id, flags} for a debugger, raised inside a
+    // __try whose __except takes it and does nothing. Without a debugger nothing else happens, so it returns; the
+    // name goes to the host thread (seen in crash reports and Instruments).
+    if (code == 0x406D1388u && n >= 3 && p[0] == 0x1000) {
+        if (p[1] && (p[2] == 0xFFFFFFFFu || p[2] == rt_thread()->tid)) {
+            char name[64]; uint32_t k = 0;
+            for (; k < sizeof name - 1; k++) { name[k] = (char)rd8(p[1] + k); if (!name[k]) break; }
+            name[k] = 0;
+            pthread_setname_np(name);
+        }
+        return 0;
+    }
     uint32_t eip = rd32(c->esp);
     c->esp += 4 + 16;   // as if returned: the context is the caller's
-    raise_guest(c, ARG(0), ARG(1), eip, n, p);
+    raise_guest(c, code, flags, eip, n, p);
 }
 SHIM(kernel32_RtlUnwind, 4) { rt_fatal("RtlUnwind is not supported yet (from 0x%x)", rd32(c->esp)); }
-SHIM(kernel32_SuspendThread, 1) { rt_log("[seh] SuspendThread(0x%x): not supported yet", ARG(0)); return 0xFFFFFFFFu; }
-SHIM(kernel32_GetThreadContext, 2) { rt_log("[seh] GetThreadContext(0x%x): not supported yet", ARG(0)); return 0; }
-SHIM(kernel32_SetThreadContext, 2) { rt_log("[seh] SetThreadContext(0x%x): not supported yet", ARG(0)); return 0; }
 
 // ---------------- resuming at an exception handler ----------------
 static __thread RtResume *resume_top;

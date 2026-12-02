@@ -66,7 +66,7 @@ SHIM(kernel32_LoadLibraryW, 1) { char n[520]; w_to_utf8(WSTR(0), n, sizeof n); r
 SHIM(kernel32_LoadLibraryExA, 3) { return load(STR(0)); }
 SHIM(kernel32_LoadLibraryExW, 3) { char n[520]; w_to_utf8(WSTR(0), n, sizeof n); return load(n); }
 SHIM(kernel32_FreeLibrary, 1) { return 1; }   // modules stay loaded
-SHIM(kernel32_DisableThreadLibraryCalls, 1) { return 1; }
+SHIM(kernel32_DisableThreadLibraryCalls, 1) { rt_module_no_thread_calls(ARG(0)); return 1; }
 SHIM(kernel32_GetModuleHandleA, 1) { return handle_of(ARG(0) ? STR(0) : NULL); }
 SHIM(kernel32_GetModuleHandleW, 1) { char n[520]; if (!ARG(0)) return gimage_base; w_to_utf8(WSTR(0), n, sizeof n); return handle_of(n); }
 // GetModuleHandleEx: flags 4 (FROM_ADDRESS) finds the module that holds an address

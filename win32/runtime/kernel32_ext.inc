@@ -179,7 +179,14 @@ SHIM(kernel32_VirtualProtect, 4) {
     gvm_protect(ARG(0), ARG(1), ARG(2));
     return 1;
 }
-SHIM(kernel32_VirtualQuery, 3) { if (ARG(2) < 28) { LAST_ERROR = 24; return 0; } return rt_vquery(ARG(0), ARG(1)) ? 28 : 0; }
+SHIM(kernel32_VirtualQuery, 3) {
+    if (ARG(2) < 28) { LAST_ERROR = 24; return 0; }
+    int r = rt_vquery(ARG(0), ARG(1));
+    static int trace = -1;
+    if (trace < 0) trace = getenv("RT_VQUERY_TRACE") != NULL;
+    if (trace) rt_log("[k32] VirtualQuery(0x%x): base 0x%x alloc 0x%x size 0x%x state 0x%x prot 0x%x", ARG(0), rd32(ARG(1)), rd32(ARG(1) + 4), rd32(ARG(1) + 12), rd32(ARG(1) + 16), rd32(ARG(1) + 20));
+    return r ? 28 : 0;
+}
 
 // ---------------- the environment ----------------
 // the guest's own environment: MONO_* (and RT_GUEST_ENV_<NAME>=value, passed as NAME) from the host's
@@ -505,6 +512,7 @@ SHIM(kernel32_OpenThread, 3) {
 }
 SHIM(kernel32_ExitThread, 1) {
     RtThread *t = rt_thread();
+    rt_thread_dll_notify(3);   // DLL_THREAD_DETACH
     pthread_mutex_lock(&h_mu);
     Handle *o = t->handle ? hget(t->handle) : NULL;
     if (o) { o->done = 1; o->exit_code = ARG(0); kick_obj(o); }
@@ -778,3 +786,89 @@ SHIM(kernel32_MapViewOfFileEx, 6) {
 }
 SHIM(kernel32_UnmapViewOfFile, 1) { return gvm_free(ARG(0)); }
 SHIM(kernel32_FlushViewOfFile, 2) { return 1; }
+
+// ---------------- SuspendThread / GetThreadContext (a conservative GC stopping the world) ----------------
+// The target thread is stopped by a signal. Its guest registers may live in host registers and in its translated
+// functions' host frames (they are only stored to the CPU at calls), so its handler copies the host registers and
+// the used host stack into the guest stack below the guest esp, and GetThreadContext reports that lower esp: a
+// collector scanning the guest stack from there sees every value the thread holds (a host word's low 32 bits are
+// the guest value or guest address). Values the copy holds that are not pointers only keep objects alive longer.
+#include <signal.h>
+#include <sys/ucontext.h>
+#define SUSPEND_SIG SIGUSR2
+static void suspend_handler(int sig, siginfo_t *si, void *ucv) {
+    (void)sig; (void)si;
+    RtThread *t = rt_thread();
+    if (!t || !t->suspend_count) return;
+    ucontext_t *uc = ucv;
+    CPU *c = t->cpu;
+    uint64_t sp = uc->uc_mcontext->__ss.__sp;
+    uint8_t *top = pthread_get_stackaddr_np(pthread_self());
+    // destination: below the guest esp (keeping 256 bytes), down to the stack limit
+    uint32_t gend = (c->esp - 256) & ~15u, glo = c->stack_lo + 4096;
+    uint32_t room = gend > glo ? gend - glo : 0;
+    uint64_t used = (uint64_t)(top - (uint8_t *)(uintptr_t)sp);
+    uint32_t regs = (uint32_t)sizeof uc->uc_mcontext->__ss.__x + 32;
+    if (used + regs > room) used = room > regs ? room - regs : 0;
+    uint32_t dst = (gend - (uint32_t)used - regs) & ~15u;
+    memcpy(G2H(dst), uc->uc_mcontext->__ss.__x, sizeof uc->uc_mcontext->__ss.__x);
+    uint64_t extra[4] = {uc->uc_mcontext->__ss.__fp, uc->uc_mcontext->__ss.__lr, sp, 0};
+    memcpy(G2H(dst + sizeof uc->uc_mcontext->__ss.__x), extra, sizeof extra);
+    if (used) memcpy(G2H(dst + regs), (void *)(uintptr_t)sp, (size_t)used);
+    t->suspend_esp = dst;
+    __atomic_store_n(&t->suspended, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&t->suspend_count, __ATOMIC_SEQ_CST)) { struct timespec ts = {0, 100000}; nanosleep(&ts, NULL); }
+    __atomic_store_n(&t->suspended, 0, __ATOMIC_SEQ_CST);
+}
+static void suspend_init(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    struct sigaction sa = {0};
+    sa.sa_sigaction = suspend_handler; sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SUSPEND_SIG, &sa, NULL);
+}
+static RtThread *thread_of(uint32_t h) {
+    if (h == CURRENT_THREAD) return rt_thread();
+    Handle *o = hget(h);
+    return o && o->type == H_THREAD ? o->thread : NULL;
+}
+SHIM(kernel32_SuspendThread, 1) {
+    RtThread *t = thread_of(ARG(0));
+    if (!t || t == rt_thread() || !t->pt) { LAST_ERROR = ERROR_INVALID_HANDLE; return 0xFFFFFFFFu; }
+    suspend_init();
+    uint32_t prev = (uint32_t)__atomic_fetch_add(&t->suspend_count, 1, __ATOMIC_SEQ_CST);
+    if (!prev) {
+        pthread_kill(t->pt, SUSPEND_SIG);
+        while (!__atomic_load_n(&t->suspended, __ATOMIC_SEQ_CST)) sched_yield();
+    }
+    return prev;
+}
+uint32_t rt_resume_suspended(RtThread *t) {
+    uint32_t prev = (uint32_t)__atomic_fetch_sub(&t->suspend_count, 1, __ATOMIC_SEQ_CST);
+    if (prev == 1) while (__atomic_load_n(&t->suspended, __ATOMIC_SEQ_CST)) sched_yield();
+    return prev;
+}
+// CONTEXT (x86): ContextFlags 0, Edi 156, Esi 160, Ebx 164, Edx 168, Ecx 172, Eax 176, Ebp 180, Eip 184, EFlags 192, Esp 196
+SHIM(kernel32_GetThreadContext, 2) {
+    RtThread *t = thread_of(ARG(0));
+    if (!t) { LAST_ERROR = ERROR_INVALID_HANDLE; return 0; }
+    CPU *x = t->cpu; uint32_t ctx = ARG(1);
+    wr32(ctx + 156, x->edi); wr32(ctx + 160, x->esi); wr32(ctx + 164, x->ebx); wr32(ctx + 168, x->edx);
+    wr32(ctx + 172, x->ecx); wr32(ctx + 176, x->eax); wr32(ctx + 180, x->ebp); wr32(ctx + 184, x->fn);
+    wr32(ctx + 188, 0x1B); wr32(ctx + 192, 0x202); wr32(ctx + 200, 0x23);
+    wr32(ctx + 196, t == rt_thread() || !t->suspended ? x->esp : t->suspend_esp);
+    if (getenv("RT_VQUERY_TRACE")) rt_log("[k32] GetThreadContext(tid %u): esp 0x%x (guest esp 0x%x, stack 0x%x-0x%x)", t->tid, rd32(ctx + 196), x->esp, x->stack_lo, x->stack_hi);
+    return 1;
+}
+SHIM(kernel32_SetThreadContext, 2) { rt_log("[k32] SetThreadContext(0x%x): not supported", ARG(0)); LAST_ERROR = 50; return 0; }
+
+// MsgWaitForMultipleObjects(n, handles, all, ms, wake mask): no window messages wake it here
+SHIM(user32_MsgWaitForMultipleObjects, 5) {
+    uint32_t n = ARG(0), hs[64], ms = ARG(3);
+    if (!n) { if (ms && ms != 0xFFFFFFFFu) usleep(ms * 1000u); else if (!ms) sched_yield(); return WAIT_TIMEOUT; }
+    if (n > 64) n = 64;
+    for (uint32_t i = 0; i < n; i++) hs[i] = rd32(ARG(1) + 4 * i);
+    return wait_many((int)n, hs, ARG(2) != 0, ms, 0);
+}

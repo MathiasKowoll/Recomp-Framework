@@ -250,7 +250,9 @@ static void *thread_main(void *p) {
     pthread_mutex_lock(&s->mu);
     while (s->suspended) pthread_cond_wait(&s->cv, &s->mu);
     pthread_mutex_unlock(&s->mu);
+    rt_thread_dll_notify(2);   // DLL_THREAD_ATTACH
     uint32_t r = guest_call(s->t->cpu, s->start, 1, &s->param);
+    rt_thread_dll_notify(3);   // DLL_THREAD_DETACH
     pthread_mutex_lock(&h_mu);
     Handle *o = hget(s->h);
     if (o) { o->done = 1; o->exit_code = r; }
@@ -274,10 +276,12 @@ SHIM(kernel32_CreateThread, 6) {
     if (rt_verbose) rt_log("[k32] CreateThread start=0x%x param=0x%x tid=%u%s", start, param, t->tid, s->suspended ? " (suspended)" : "");
     return h;
 }
+uint32_t rt_resume_suspended(RtThread *t);   // kernel32_ext.inc
 SHIM(kernel32_ResumeThread, 1) {
     uint32_t h = ARG(0);
     Handle *o = hget(h);
     if (!o || o->type != H_THREAD) return 0xFFFFFFFFu;
+    if (o->thread && o->thread->suspend_count) return rt_resume_suspended(o->thread);
     ThreadStart *s = thread_starts[(h - 0x100) / 4];
     uint32_t prev = 0;
     if (s) { pthread_mutex_lock(&s->mu); prev = s->suspended; s->suspended = 0; pthread_cond_signal(&s->cv); pthread_mutex_unlock(&s->mu); }
