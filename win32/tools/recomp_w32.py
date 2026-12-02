@@ -177,6 +177,8 @@ class FuncGen:
             for i in pending:
                 if i.address in self.tables: continue
                 res = self.jump_table(seen, i)
+                if not res and self.addr in METHOD_SIZE:
+                    res = self.block_starts()
                 if res:
                     self.tables[i.address] = res
                     work.extend(t for t in res if t not in seen)
@@ -185,6 +187,21 @@ class FuncGen:
         ins = sorted((x for x in seen.values() if x), key=lambda x: x.address)
         self.bad_decode = [a for a, x in seen.items() if x is None]
         return ins
+
+    def block_starts(self):
+        """Every instruction of the method, by a linear sweep of its code (--method-sizes: code generated without
+        data in it, e.g. by Mono): the possible targets of a jump whose table only exists at run time (Mono builds
+        switch tables when it loads the method; a case can be reached by falling through, so any instruction can
+        start one)."""
+        if hasattr(self, "_blocks"): return self._blocks
+        a, end, out = self.addr, self.addr + METHOD_SIZE[self.addr], []
+        while a < end:
+            ins = next(self.tr.md.disasm(self.pe.read(a, min(16, end - a)), a, 1), None)
+            if ins is None: break
+            if a != self.addr and self.in_region(a): out.append(a)
+            a += ins.size
+        self._blocks = out
+        return out
 
     def iat_slot(self, op):
         if op.type == X.X86_OP_MEM and not op.mem.base and not op.mem.index and op.mem.segment in (0, X.X86_REG_DS):
@@ -288,7 +305,16 @@ class FuncGen:
     def rn(self, r):
         return self.tr.md.reg_name(r)
 
-    def ea(self, op):
+    def ea(self, op, chk=True):
+        e = self.ea0(op)
+        m = op.mem
+        if NULL_FAULTS and chk and m.segment != X.X86_REG_FS and (m.index or (m.base and self.rn(m.base) not in ("esp", "ebp"))):
+            # code that relies on faults for its null checks (Mono): an access below 64 KiB raises the guest's
+            # access violation, with the registers stored and this instruction's address (seh32.c)
+            return "({ uint32_t na_ = %s; if (__builtin_expect(na_ < 0x10000u, 0)) N_null_fault(c, 0x%xu, na_); na_; })" % (e, self.cur.address)
+        return e
+
+    def ea0(self, op):
         m = op.mem
         parts = []
         if m.base:
@@ -455,7 +481,7 @@ class FuncGen:
             e(self.wr(d, self.rd(s, d.size))); return
         if m == "lea":
             d, s = ops
-            e(self.wr(d, self.ea(s).replace("C.fsbase + ", ""))); return
+            e(self.wr(d, self.ea(s, False).replace("C.fsbase + ", ""))); return
         if m == "movzx":
             d, s = ops
             e(self.wr(d, "(%s)%s" % (U[d.size], self.rd(s)))); return
@@ -1246,6 +1272,10 @@ class Translator:
             # --roots-only: the project knows every entry (code generated with symbols, e.g. Mono's AOT images, whose
             # .text also holds data tables): no guessing from exports, relocations or data words
             starts |= {v for v in EXTRA_ROOTS if pe.is_code(v)}
+        # --weak-roots: entries that get a function but do not end other functions' bodies (exception handlers
+        # resumed into: the method's own code flows past them, and they flow back into the method's code)
+        for v in WEAK_ROOTS:
+            if pe.is_code(v) and v not in starts: starts.add(v); weak.add(v)
         if not ROOTS_ONLY:
             # a DLL's exports, and roots the project lists (--roots: code reached only through tables the translator
             # can't read, e.g. offsets from a symbol)
@@ -1354,6 +1384,10 @@ NATIVE, PROBES, PATCHES = {}, {}, {}
 EXTRA_ROOTS = set()
 ROOTS_ONLY = False
 RET_MAY_JUMP = set()   # --ret-may-jump FILE: functions whose `ret` may be a jump to a pushed target
+WEAK_ROOTS = set()     # --weak-roots FILE
+NULL_FAULTS = "--null-faults" in sys.argv   # see FuncGen.ea
+METHOD_SIZE = {}       # --method-sizes FILE: "start size" of each method (FuncGen.block_starts)
+RESUME = set()         # --resume-funcs FILE: functions an exception can resume into (a host setjmp at entry)
 
 
 def _work(chunk):
@@ -1370,6 +1404,16 @@ def _work(chunk):
             # (rt32.h CALL_ORIG) so a native can wrap the original
             out.append("void %s(CPU *c);\nint rt_native_enabled(uint32_t a);\n%s\nvoid F_%x(CPU *c) { static int on = -1; if (on < 0) on = rt_native_enabled(0x%xu);"
                        " if (on) { %s(c); c->esp += 4; } else F_%x__orig(c); }" % (NATIVE[a], orig, a, a, NATIVE[a], a))
+            continue
+        if a in RESUME:
+            # resumable: the body runs under a host setjmp; an exception handled in this frame (rt_resume_at,
+            # seh32.c) longjmps back here and runs the handler's code, which returns for this frame
+            try:
+                body = FuncGen(TR, a).gen().replace("void F_%x(CPU *c) {" % a, "static void F_%x__body(CPU *c) {" % a, 1)
+            except Exception:
+                body = "static void F_%x__body(CPU *c) { bad_insn(c, 0x%xu, \"no translation\"); }" % (a, a)
+            out.append("%s\nvoid F_%x(CPU *c) { RtResume r; rt_resume_push(c, &r, 0x%xu);"
+                       " if (_setjmp(r.jb)) call_ind(c, r.at); else F_%x__body(c); rt_resume_pop(&r); }" % (body, a, a, a))
             continue
         try:
             out.append(FuncGen(TR, a).gen())
@@ -1406,6 +1450,15 @@ def main():
             if line and not line.startswith("#"): a, code = line.split(None, 1); PROBES.setdefault(int(a, 16), []).append(code)
     global ROOTS_ONLY
     ROOTS_ONLY = "--roots-only" in args
+    if opt("--method-sizes"):
+        for line in open(opt("--method-sizes")):
+            line = line.split()
+            if len(line) == 2: METHOD_SIZE[int(line[0], 16)] = int(line[1], 16)
+    for flag, dest in (("--weak-roots", WEAK_ROOTS), ("--resume-funcs", RESUME)):
+        if opt(flag):
+            for line in open(opt(flag)):
+                line = line.split("#")[0].split()
+                if line: dest.add(int(line[0], 16))
     if opt("--ret-may-jump"):
         for line in open(opt("--ret-may-jump")):
             line = line.split("#")[0].split()

@@ -156,6 +156,13 @@ static inline __attribute__((always_inline)) void call_ind(CPU *c, uint32_t t) {
     }
     call_ind_slow(c, t);
 }
+// exception resumption (seh32.c): a resumable function (translator --resume-funcs) keeps a record with a host
+// jmp_buf while it runs; an exception handled in its frame longjmps there and runs the handler's code at `at`
+#include <setjmp.h>
+typedef struct RtResume { struct RtResume *prev; uint32_t esp, func, at; jmp_buf jb; } RtResume;
+void rt_resume_push(CPU *c, RtResume *r, uint32_t func);
+void rt_resume_pop(RtResume *r);
+void N_null_fault(CPU *c, uint32_t eip, uint32_t addr);   // an access below 64 KiB (translator --null-faults)
 int rt_jump_target(uint32_t t);   // a `ret` (translator --ret-may-jump) that pops this address jumps there (rt32.c)
 void bad_insn(CPU *c, uint32_t addr, const char *what);
 void bad_jump(CPU *c, uint32_t target, uint32_t from);
