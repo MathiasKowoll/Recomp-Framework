@@ -42,7 +42,9 @@ class PE32:
         self.iat = {}        # slot VA -> "dll!name" or "dll!#ord"
         self.imports = []    # (dll, name, slot)
         self.read_imports()
-        self.exports = {}
+        self.exports = {}    # name (or "#ordinal") -> VA, for exports that are not forwarders
+        self.read_exports()
+        self.relocs = self.read_relocs()   # VAs of the 32-bit words the loader fixes up (DLLs; /FIXED exes have none)
         self.tls = None
 
     def is_code(self, a):
@@ -99,6 +101,37 @@ class PE32:
                 self.imports.append((dll, n, slot))
                 k += 1
             a += 20
+
+    def read_exports(self):
+        rva, size = self.dirs[0] if self.dirs else (0, 0)
+        if not rva: return
+        a = self.base + rva
+        _, _, _, _, _, ordbase, nfuncs, nnames, afuncs, anames, aords = struct.unpack("<IIHHIIIIIII", self.read(a, 40))
+        named = {}
+        for k in range(nnames):
+            name = self.cstr(self.base + self.u32(self.base + anames + 4 * k))
+            idx = struct.unpack("<H", self.read(self.base + aords + 2 * k, 2))[0]
+            named[idx] = name
+        for idx in range(nfuncs):
+            r = self.u32(self.base + afuncs + 4 * idx)
+            if not r or rva <= r < rva + size: continue   # unused slot, or a forwarder ("DLL.name")
+            self.exports[named.get(idx, "#%d" % (ordbase + idx))] = self.base + r
+
+    def read_relocs(self):
+        out = []
+        if len(self.dirs) <= 5: return out
+        rva, size = self.dirs[5]
+        if not rva: return out
+        blob = self.read(self.base + rva, size)
+        o = 0
+        while o + 8 <= len(blob):
+            page, bsize = struct.unpack_from("<II", blob, o)
+            if bsize < 8: break
+            for k in range((bsize - 8) // 2):
+                e, = struct.unpack_from("<H", blob, o + 8 + 2 * k)
+                if e >> 12 == 3: out.append(self.base + page + (e & 0xFFF))   # IMAGE_REL_BASED_HIGHLOW
+            o += bsize
+        return out
 
     def writable(self, a):
         for _, va, vs, _, fs, ch in self.sections:

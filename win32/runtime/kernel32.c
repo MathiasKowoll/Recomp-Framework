@@ -26,7 +26,7 @@
 #define INVALID_HANDLE 0xFFFFFFFFu
 
 // ---------------- handles ----------------
-enum { H_FREE, H_FILE, H_EVENT, H_SEM, H_MUTEX, H_THREAD, H_FIND };
+enum { H_FREE, H_FILE, H_EVENT, H_SEM, H_MUTEX, H_THREAD, H_FIND, H_MAPPING };
 typedef struct {
     int type;
     int fd;
@@ -402,7 +402,7 @@ SHIM(kernel32_GetOverlappedResult, 4) {
 SHIM(kernel32_WriteFile, 5) {
     Handle *f = hget(ARG(0));
     uint32_t buf = ARG(1), n = ARG(2), outp = ARG(3), ov = ARG(4);
-    int fd = f && f->type == H_FILE ? f->fd : (ARG(0) == 0xFFFFFFF5u || ARG(0) == 0xFFFFFFF4u ? 2 : -1);
+    int fd = f && f->type == H_FILE ? f->fd : (ARG(0) == 0xFFFFFFF5u ? 1 : ARG(0) == 0xFFFFFFF4u ? 2 : -1);
     if (fd < 0) { LAST_ERROR = ERROR_INVALID_HANDLE; return 0; }
     ssize_t r = ov ? pwrite(fd, G2H(buf), n, ov_offset(ov)) : write(fd, G2H(buf), n);
     if (r < 0) { LAST_ERROR = file_error(); return 0; }
@@ -637,17 +637,6 @@ SHIM(kernel32_FileTimeToSystemTime, 2) {
 static uint32_t cmdline_a;
 extern char rt_cmdline[1024];
 SHIM(kernel32_GetCommandLineA, 0) { if (!cmdline_a) cmdline_a = gstrdup(rt_cmdline); return cmdline_a; }
-SHIM(kernel32_GetModuleHandleA, 1) {
-    const char *n = STR(0);
-    if (!n || !strcasecmp(n, rt_game.exe)) return gimage_base;
-    LAST_ERROR = 126; return 0;
-}
-SHIM(kernel32_GetModuleHandleW, 1) {
-    char n[260]; if (!ARG(0)) return gimage_base;
-    w_to_utf8(WSTR(0), n, sizeof n);
-    if (!strcasecmp(n, rt_game.exe)) return gimage_base;
-    LAST_ERROR = 126; return 0;
-}
 SHIM(kernel32_K32GetModuleFileNameExA, 4) {
     char p[512]; snprintf(p, sizeof p, "%s\\%s", rt_game.win_dir, rt_game.exe);
     uint32_t n = ARG(3); size_t len = strlen(p); if (len >= n) len = n - 1;
@@ -703,3 +692,5 @@ SHIM(kernel32_MultiByteToWideChar, 6) {
     free(tmp);
     return (uint32_t)k;
 }
+
+#include "kernel32_ext.inc"

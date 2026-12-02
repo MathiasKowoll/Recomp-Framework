@@ -143,14 +143,15 @@ static inline __attribute__((always_inline)) int64_t cvt_i64(double v) { return 
 double fpu_round(CPU *c, double v);
 double sse_round(CPU *c, double v);
 
-// indirect calls: guest functions are 16-byte aligned (MSVC), so a direct-mapped table over .text resolves most
-// targets with one load; the rest (unaligned starts, import thunks, host callbacks) go to call_ind_slow
-extern gfn *rt_fast_tab; extern uint32_t rt_fast_lo, rt_fast_n;
+// indirect calls: guest functions are 16-byte aligned (MSVC), so a two-level table over the whole 4 GiB (one page of
+// 4096 slots per 64 KiB of guest code, allocated for the images' code only) resolves most targets with two loads;
+// the rest (unaligned starts, import thunks, host callbacks) go to call_ind_slow
+extern gfn *rt_fast_dir[65536];
 void call_ind_slow(CPU *c, uint32_t target);
 static inline __attribute__((always_inline)) void call_ind(CPU *c, uint32_t t) {
-    uint32_t off = t - rt_fast_lo;
-    if (__builtin_expect(!(off & 15) && (off >> 4) < rt_fast_n, 1)) {
-        gfn f = rt_fast_tab[off >> 4];
+    gfn *page = rt_fast_dir[t >> 16];
+    if (__builtin_expect(page != 0 && !(t & 15), 1)) {
+        gfn f = page[(t & 0xFFFF) >> 4];
         if (__builtin_expect(f != 0, 1)) { f(c); return; }
     }
     call_ind_slow(c, t);

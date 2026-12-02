@@ -1,14 +1,9 @@
-// Import binding: every IAT slot gets the guest-callable address of its shim, so `call [slot]` through a register
+// Import binding (rt32.c bind_imports): every IAT slot gets the guest-callable address of its shim, so `call [slot]` through a register
 // (mov esi, [__imp_X] ; call esi -- MSVC x86 does that for repeated calls) reaches the same native code as the
 // direct calls the translator emits. GetProcAddress resolves names through the same tables.
 #include "rt32.h"
 #include <ctype.h>
 #include <strings.h>
-
-void rt_bind_imports(void) {
-    for (int i = 0; i < ngimports; i++)
-        wr32(gimports[i].slot, rt_host_fn(gimports[i].fn, gimports[i].name));
-}
 
 // extra exports that the game only reaches through GetProcAddress (registered by the API modules)
 typedef struct { const char *dll, *name; gfn fn; } Extra;
@@ -26,11 +21,10 @@ static int dll_match(const char *full, const char *dll) {
     return fn == m && !strncasecmp(full, dll, m);
 }
 
+gfn rt_import_in_modules(const char *dll, const char *name, int (*match)(const char *full, const char *dll));   // rt32.c
 gfn rt_import_by_name(const char *dll, const char *name) {
-    for (int i = 0; i < ngimports; i++) {
-        const char *bang = strchr(gimports[i].name, '!');
-        if (bang && !strcmp(bang + 1, name) && (!dll || dll_match(gimports[i].name, dll))) return gimports[i].fn;
-    }
+    gfn f = rt_import_in_modules(dll, name, dll_match);
+    if (f) return f;
     for (int i = 0; i < nextras; i++)
         if (!strcmp(extras[i].name, name) && (!dll || !strncasecmp(extras[i].dll, dll, strlen(extras[i].dll)))) return extras[i].fn;
     return NULL;

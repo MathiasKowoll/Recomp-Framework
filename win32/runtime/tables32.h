@@ -8,3 +8,11 @@ extern const GFunc gfuncs[]; extern const int ngfuncs;
 extern const GImport gimports[]; extern const int ngimports;
 extern const GSection gsections[]; extern const int ngsections;
 extern const uint32_t gimage_base, gimage_size, gentry;
+// A DLL translated beside the exe (translator --module NAME): its tables and where its image goes.
+typedef struct {
+    const char *name;
+    const GFunc *funcs; int nfuncs;
+    const GImport *imports; int nimports;
+    const GSection *sections; int nsections;
+    uint32_t base, size, entry;
+} GModule;

@@ -46,6 +46,12 @@ uint32_t rt_host_fn_ctx(void (*f)(CPU *, uintptr_t), uintptr_t ctx, const char *
 gfn rt_import_by_name(const char *dll, const char *name);   // shim for GetProcAddress
 CPU *rt_cpu(void);                              // the calling thread's CPU
 
+// DLLs translated beside the exe (translator --module NAME): register each before rt_init; LoadLibrary maps it on
+// first use (file: the image's file name, looked up like rt_game.image, or an absolute path)
+void rt_register_module(const GModule *m, const char *file);
+uint32_t rt_load_module(const char *name);   // LoadLibrary of a translated DLL: its handle, 0 if none has that name
+uint32_t rt_module_of(uint32_t a);           // the translated module holding guest address a (0: none)
+
 // guest address space
 uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot);   // VirtualAlloc-like; 0 on failure
 int gvm_free(uint32_t addr);

@@ -43,7 +43,24 @@ $(BUILD)/$(GEN_DIR)/%.o: $(GEN_DIR)/%.c $(W32)/runtime/cpu32.h $(W32)/runtime/ta
 $(BUILD)/libgame.a: $(GEN_OBJ)
 	rm -f $@; ar rcs $@ $^
 
-W32_RT_C ?= rt32.c native32.c imports.c kernel32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
+# DLLs translated beside the exe (the runtime's LoadLibrary finds them by file name; the project registers each with
+# rt_register_module(&gmod_NAME, "file.dll") before rt_init):
+#   $(eval $(call W32_MODULE,NAME,IMAGE,GEN_DIR,TRANSLATOR OPTIONS))
+# adds the targets gen-NAME and $(BUILD)/libNAME.a, linked into the binary
+W32_MODULE_LIBS =
+define W32_MODULE
+gen-$(1):
+	$$(TRANSLATE) $(2) $(3) --module $(1) $(4)
+.PHONY: gen-$(1)
+$(BUILD)/$(3)/%.o: $(3)/%.c $$(W32)/runtime/cpu32.h $$(W32)/runtime/tables32.h
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(GEN_CFLAGS) -c $$< -o $$@
+$(BUILD)/lib$(1).a: $$(patsubst %.c,$$(BUILD)/%.o,$$(sort $$(wildcard $(3)/code_*.c)) $(3)/tables.c)
+	rm -f $$@; ar rcs $$@ $$^
+W32_MODULE_LIBS += $(BUILD)/lib$(1).a
+endef
+
+W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c seh32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
 W32_RT_M ?= cocoa32.m mtl_render.m
 # the Direct3D 9 backend: dxvk (default) runs the game's D3D9 calls on DXVK + KosmicKrisp through the d3d9 bridge, for
 # prototyping; none for a game with its own native renderer (no bridge, no DXVK or Vulkan in the build or the app)
@@ -59,6 +76,16 @@ endif
 include $(W32)/dxvk.mk
 include $(W32)/ffmpeg.mk
 include $(W32)/sm3msl.mk
+# W32_FFMPEG=0: a game without Windows Media files (no wmvcore.c) links without FFmpeg
+W32_FFMPEG ?= 1
+ifeq ($(W32_FFMPEG),0)
+FFMPEG_LIBS =
+endif
+# W32_SM3MSL=0: a game with no D3D9 Metal renderer links without the shader converter (and its submodules)
+W32_SM3MSL ?= 1
+ifeq ($(W32_SM3MSL),0)
+SM3MSL_RT =
+endif
 include $(FW)/kosmickrisp.mk
 RT_OBJ   = $(patsubst %.c,$(BUILD)/w32/%.o,$(W32_RT_C)) $(patsubst %.m,$(BUILD)/w32/%.o,$(W32_RT_M)) \
            $(patsubst %.cpp,$(BUILD)/w32/%.o,$(W32_RT_CPP))
@@ -89,8 +116,10 @@ $(BUILD)/game/%.o: %.c $(W32_HDR)
 
 FRAMEWORKS ?= -framework CoreFoundation -framework AppKit -framework QuartzCore -framework Metal -framework MetalKit \
               -framework AudioToolbox -framework CoreAudio -framework GameController -framework CoreHaptics
-$(BUILD)/$(APP_NAME): $(BUILD)/libgame.a $(RT_OBJ) $(GAME_OBJ) $(SM3MSL_RT)
-	$(CC) $(ARCH) $(RT_OBJ) $(GAME_OBJ) $(BUILD)/libgame.a $(SM3MSL_RT) $(FFMPEG_LIBS) $(FRAMEWORKS) -lc++ -o $@
+# the modules' libraries are listed after this file is included (second expansion sees them)
+.SECONDEXPANSION:
+$(BUILD)/$(APP_NAME): $(BUILD)/libgame.a $(RT_OBJ) $(GAME_OBJ) $(SM3MSL_RT) $$(W32_MODULE_LIBS)
+	$(CC) $(ARCH) $(RT_OBJ) $(GAME_OBJ) $(BUILD)/libgame.a $(W32_MODULE_LIBS) $(SM3MSL_RT) $(FFMPEG_LIBS) $(FRAMEWORKS) -lc++ -o $@
 boot: $(BUILD)/$(APP_NAME) $(D3D9_LIB)
 runtime: $(RT_OBJ) $(GAME_OBJ)
 

@@ -1224,6 +1224,17 @@ class Translator:
                 weak.add(a); return True
             return False
         starts = {pe.entry}
+        # a DLL's exports, and roots the project lists (--roots: code reached only through tables the translator
+        # can't read, e.g. offsets from a symbol)
+        starts |= {v for v in pe.exports.values() if pe.is_code(v)}
+        starts |= {v for v in EXTRA_ROOTS if pe.is_code(v)}
+        # a DLL's relocations: every fixed-up word outside the code that points into the code is a code pointer
+        # (initializer tables, callbacks, vtables, exception scope tables), whatever its alignment
+        for r in pe.relocs:
+            if pe.is_code(r): continue
+            try: v = pe.u32(r)
+            except (KeyError, StopIteration): continue
+            if pe.is_code(v): starts.add(v)
         # code pointers in data
         aligned = []   # 16-byte aligned code pointers that failed the boundary test: (table index, value)
         words = []
@@ -1303,6 +1314,7 @@ class Translator:
 
 TR = None
 NATIVE, PROBES, PATCHES = {}, {}, {}
+EXTRA_ROOTS = set()
 
 
 def _work(chunk):
@@ -1353,6 +1365,14 @@ def main():
         for line in open(opt("--probes")):
             line = line.strip()
             if line and not line.startswith("#"): a, code = line.split(None, 1); PROBES.setdefault(int(a, 16), []).append(code)
+    if opt("--roots"):
+        for line in open(opt("--roots")):
+            line = line.split("#")[0].split()
+            if line: EXTRA_ROOTS.add(int(line[0], 16))
+    # --module NAME: a DLL loaded beside the exe; its tables get the suffix _NAME and a GModule descriptor gmod_NAME
+    # (the runtime's LoadLibrary finds it by NAME), so several images link into one binary
+    mod = opt("--module")
+    sfx = "_" + mod if mod else ""
     if opt("--native"):
         for line in open(opt("--native")):
             line = line.split("#")[0].split()
@@ -1382,15 +1402,19 @@ def main():
                      + "".join("void I_%s(CPU *c);\n" % imp_sym(n) for n in allimp))
     t = []
     t.append('#include "cpu32.h"\n#include "tables32.h"\n#include "funcs.h"\n')
-    t.append("const GFunc gfuncs[] = {\n" + "".join("  {0x%xu, F_%x},\n" % (a, a) for a in TR.funcs_list) + "};\n")
-    t.append("const int ngfuncs = %d;\n" % len(TR.funcs_list))
+    t.append("const GFunc gfuncs%s[] = {\n" % sfx + "".join("  {0x%xu, F_%x},\n" % (a, a) for a in TR.funcs_list) + "};\n")
+    t.append("const int ngfuncs%s = %d;\n" % (sfx, len(TR.funcs_list)))
     for n in allimp:
         t.append('__attribute__((weak)) void I_%s(CPU *c) { unimpl_import(c, "%s"); }\n' % (imp_sym(n), n))
-    t.append("const GImport gimports[] = {\n" + "".join('  {0x%xu, "%s", I_%s},\n' % (a, n, imp_sym(n)) for a, n in sorted(pe.iat.items())) + "};\n")
-    t.append("const int ngimports = %d;\n" % len(pe.iat))
-    t.append("const GSection gsections[] = {\n" + "".join('  {"%s", 0x%xu, 0x%x, 0x%x, 0x%x, 0x%x},\n' % s for s in pe.sections) + "};\n")
-    t.append("const int ngsections = %d;\n" % len(pe.sections))
-    t.append("const uint32_t gimage_base = 0x%xu, gimage_size = 0x%xu, gentry = 0x%xu;\n" % (pe.base, pe.size, pe.entry))
+    t.append(("const GImport gimports%s[] = {\n" % sfx) + "".join('  {0x%xu, "%s", I_%s},\n' % (a, n, imp_sym(n)) for a, n in sorted(pe.iat.items())) + "};\n")
+    t.append("const int ngimports%s = %d;\n" % (sfx, len(pe.iat)))
+    t.append(("const GSection gsections%s[] = {\n" % sfx) + "".join('  {"%s", 0x%xu, 0x%x, 0x%x, 0x%x, 0x%x},\n' % s for s in pe.sections) + "};\n")
+    t.append("const int ngsections%s = %d;\n" % (sfx, len(pe.sections)))
+    if mod:
+        t.append("const GModule gmod%s = {\"%s\", gfuncs%s, %d, gimports%s, %d, gsections%s, %d, 0x%xu, 0x%xu, 0x%xu};\n"
+                 % (sfx, mod, sfx, len(TR.funcs_list), sfx, len(pe.iat), sfx, len(pe.sections), pe.base, pe.size, pe.entry))
+    else:
+        t.append("const uint32_t gimage_base = 0x%xu, gimage_size = 0x%xu, gentry = 0x%xu;\n" % (pe.base, pe.size, pe.entry))
     write_if_changed(os.path.join(outdir, "tables.c"), "".join(t))
     print("translated %d functions (%d native), %d of %d imports referenced" % (len(order), len(NATIVE), len(imps), len(pe.iat)))
     print("UNSUPPORTED:", dict(unsup.most_common(60)))

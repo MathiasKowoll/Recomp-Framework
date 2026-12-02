@@ -228,17 +228,39 @@ uint32_t rt_host_fn(gfn f, const char *name) {
 }
 
 // ---------------- dispatch ----------------
-gfn *rt_fast_tab; uint32_t rt_fast_lo, rt_fast_n;
+gfn *rt_fast_dir[65536];
+
+// the images: the exe (module 0) and the DLLs translated beside it (rt_register_module), each loaded on demand
+typedef struct { GModule m; const char *file; int loaded; } RtModule;
+#define MAXMODS 64
+static RtModule mods[MAXMODS];
+static int nmods;
+static pthread_mutex_t mods_mu = PTHREAD_MUTEX_INITIALIZER;
+void rt_register_module(const GModule *m, const char *file) {
+    if (nmods + 1 >= MAXMODS) rt_fatal("too many modules");
+    if (!nmods) nmods = 1;   // slot 0 is the exe
+    mods[nmods++] = (RtModule){*m, file, 0};
+}
+static const RtModule *module_at(uint32_t a) {
+    for (int i = 0; i < nmods; i++) if (mods[i].loaded && a >= mods[i].m.base && a < mods[i].m.base + mods[i].m.size) return &mods[i];
+    return NULL;
+}
+static int func_index(const GModule *m, uint32_t a, int exact) {
+    int lo = 0, hi = m->nfuncs - 1, best = -1;
+    while (lo <= hi) { int k = (lo + hi) / 2; if (m->funcs[k].addr <= a) { best = k; lo = k + 1; } else hi = k - 1; }
+    if (exact && (best < 0 || m->funcs[best].addr != a)) return -1;
+    return best;
+}
 
 static const char *func_name(uint32_t a, char *buf, size_t n) {
     if (a >= HOSTFN_BASE && a < HOSTFN_BASE + 16u * NHOSTFN) {
         const char *s = hostnames[(a - HOSTFN_BASE) / 16];
         snprintf(buf, n, "%s", s ? s : "host fn"); return buf;
     }
-    int lo = 0, hi = ngfuncs - 1, best = -1;
-    while (lo <= hi) { int m = (lo + hi) / 2; if (gfuncs[m].addr <= a) { best = m; lo = m + 1; } else hi = m - 1; }
-    if (best < 0) snprintf(buf, n, "0x%x", a);
-    else snprintf(buf, n, "F_%x+0x%x", gfuncs[best].addr, a - gfuncs[best].addr);
+    const RtModule *md = module_at(a);
+    int k = md ? func_index(&md->m, a, 0) : -1;
+    if (k < 0) snprintf(buf, n, "0x%x", a);
+    else snprintf(buf, n, "%s%sF_%x+0x%x", md != &mods[0] ? md->m.name : "", md != &mods[0] ? ":" : "", md->m.funcs[k].addr, a - md->m.funcs[k].addr);
     return buf;
 }
 
@@ -247,14 +269,18 @@ static void guest_backtrace(CPU *c) {
     fprintf(stderr, "[rt]   in %s  eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x\n",
             func_name(c->fn, b, sizeof b), c->eax, c->ecx, c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
     fprintf(stderr, "[rt]   stack:");
-    for (int k = 0; k < 24; k++) {
+    for (int k = 0; k < 32; k++) {
         uint32_t a = c->esp + 4 * k;
         if (a < c->stack_lo || a + 4 > c->stack_hi) break;
         uint32_t v = rds32(a);
-        if ((v >= gimage_base && v < gimage_base + gimage_size)) fprintf(stderr, " [%d]%s", k, func_name(v, b, sizeof b));
+        if (module_at(v)) fprintf(stderr, " [%d]%s", k, func_name(v, b, sizeof b));
     }
     fprintf(stderr, "\n");
 }
+
+// runtime-generated guest code (rt_codegen.c) or another handler for addresses no image has: set by the runtime
+// pieces that create guest code at run time; returns 0 if it does not know the address
+int (*rt_dynamic_call)(CPU *c, uint32_t target);
 
 void call_ind_slow(CPU *c, uint32_t t) {
     if (t >= HOSTFN_BASE && t < HOSTFN_BASE + 16u * NHOSTFN && (hostfns[(t - HOSTFN_BASE) / 16] || hostfns_ctx[(t - HOSTFN_BASE) / 16])) {
@@ -263,19 +289,16 @@ void call_ind_slow(CPU *c, uint32_t t) {
         c->esp += 4;   // the guest `ret` of a native function: pop the return address the caller pushed
         return;
     }
-    int lo = 0, hi = ngfuncs - 1;
-    while (lo <= hi) {
-        int m = (lo + hi) / 2;
-        if (gfuncs[m].addr == t) { gfuncs[m].fn(c); return; }
-        if (gfuncs[m].addr < t) lo = m + 1; else hi = m - 1;
-    }
+    const RtModule *md = module_at(t);
+    if (md) { int k = func_index(&md->m, t, 1); if (k >= 0) { md->m.funcs[k].fn(c); return; } }
+    if (rt_dynamic_call && rt_dynamic_call(c, t)) return;
     char b[96];
     fprintf(stderr, "[rt] indirect call/jump to unknown address 0x%x (return address %s)\n", t, func_name(rds32(c->esp), b, sizeof b));
     guest_backtrace(c);
     // after the game asked to quit (PostQuitMessage): a call through an object its teardown already freed, which
     // Windows' heap usually lets slip by (freed memory keeps its contents for a while): end the process cleanly
     extern volatile int rt_quitting;
-    if (rt_quitting && !(t >= gimage_base && t < gimage_base + gimage_size)) { fprintf(stderr, "[rt] the game is shutting down: exiting\n"); exit(0); }
+    if (rt_quitting && !md) { fprintf(stderr, "[rt] the game is shutting down: exiting\n"); exit(0); }
     abort();
 }
 
@@ -452,37 +475,182 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 }
 
 // ---------------- image loading ----------------
-static void build_dispatch(void) {
-    uint32_t lo = 0xFFFFFFFFu, hi = 0;
-    for (int i = 0; i < ngsections; i++) if (gsections[i].flags & 0x20000000) {
-        if (gsections[i].va < lo) lo = gsections[i].va;
-        if (gsections[i].va + gsections[i].vsize > hi) hi = gsections[i].va + gsections[i].vsize;
-    }
-    rt_fast_lo = lo; rt_fast_n = (hi - lo + 15) / 16;
-    rt_fast_tab = calloc(rt_fast_n, sizeof(gfn));
+static void add_dispatch(const GModule *m) {
     int unaligned = 0;
-    for (int i = 0; i < ngfuncs; i++) {
-        uint32_t off = gfuncs[i].addr - lo;
-        if (!(off & 15) && off / 16 < rt_fast_n) rt_fast_tab[off / 16] = gfuncs[i].fn; else unaligned++;
+    for (int i = 0; i < m->nfuncs; i++) {
+        uint32_t a = m->funcs[i].addr;
+        if (a & 15) { unaligned++; continue; }
+        gfn **page = &rt_fast_dir[a >> 16];
+        if (!*page) *page = calloc(4096, sizeof(gfn));
+        (*page)[(a & 0xFFFF) >> 4] = m->funcs[i].fn;
     }
-    if (rt_verbose) rt_log("[rt] dispatch: %d functions, %d off the 16-byte grid", ngfuncs, unaligned);
+    if (rt_verbose) rt_log("[rt] dispatch: %s: %d functions, %d off the 16-byte grid", m->name, m->nfuncs, unaligned);
 }
 
-void rt_bind_imports(void);   // imports.c: IAT slots -> host trampolines
+static void bind_imports(const GModule *m) {   // IAT slots -> host trampolines
+    for (int i = 0; i < m->nimports; i++) wr32(m->imports[i].slot, rt_host_fn(m->imports[i].fn, m->imports[i].name));
+}
 
-static void load_image(const char *path) {
+static void load_image(const GModule *m, const char *path) {
     int fd = open(path, O_RDONLY);
-    if (fd < 0) rt_fatal("can't open the game image %s: %s", path, strerror(errno));
-    // header page (the CRT and Steam read the PE header through GetModuleHandle(NULL))
-    mprotect(G2H(gimage_base), (gimage_size + 0xFFF) & ~0xFFFu, PROT_READ | PROT_WRITE);   // untouched: reads as zero
-    pread(fd, G2H(gimage_base), 0x1000, 0);
-    for (int i = 0; i < ngsections; i++) {
-        const GSection *s = &gsections[i];
+    if (fd < 0) rt_fatal("can't open the image %s: %s", path, strerror(errno));
+    // header page (the CRT and Steam read the PE header through GetModuleHandle(NULL); GetProcAddress reads exports)
+    mprotect(G2H(m->base), (m->size + 0xFFF) & ~0xFFFu, PROT_READ | PROT_WRITE);   // untouched: reads as zero
+    pread(fd, G2H(m->base), 0x1000, 0);
+    for (int i = 0; i < m->nsections; i++) {
+        const GSection *s = &m->sections[i];
         uint32_t n = s->fsize < s->vsize ? s->fsize : s->vsize;
         if (!s->vsize) n = s->fsize;
-        if (n && pread(fd, G2H(s->va), n, s->foff) != (ssize_t)n) rt_fatal("short read of section %s", s->name);
+        if (n && pread(fd, G2H(s->va), n, s->foff) != (ssize_t)n) rt_fatal("short read of section %s in %s", s->name, path);
     }
     close(fd);
+}
+
+// an image file: an absolute path, or found in the app's Resources, next to the binary, or one folder up
+static const char *find_image(const char *file, char *out, size_t n) {
+    if (file[0] == '/') return file;
+    const char *rel[] = {"/../Resources/", "/", "/../"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(out, n, "%s%s%s", rt_exe_dir, rel[i], file);
+        if (access(out, R_OK) == 0) return out;
+    }
+    return NULL;
+}
+
+static int basename_match(const char *path, const char *file) {
+    const char *b = path;
+    for (const char *p = path; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    const char *f = file;
+    for (const char *p = file; *p; p++) if (*p == '/') f = p + 1;
+    if (!strcasecmp(b, f)) return 1;
+    size_t bl = strlen(b), fl = strlen(f);   // "mono" matches "mono.dll"
+    return fl == bl + 4 && !strncasecmp(b, f, bl) && !strcasecmp(f + bl, ".dll");
+}
+
+// LoadLibrary of a translated DLL: its image is mapped (once), its imports bound and its DllMain run. Returns the
+// module handle (its base), or 0 if no translated module has that file name.
+uint32_t rt_load_module(const char *name) {
+    pthread_mutex_lock(&mods_mu);
+    RtModule *md = NULL;
+    for (int i = 1; i < nmods; i++) if (basename_match(name, mods[i].file)) { md = &mods[i]; break; }
+    if (!md) { pthread_mutex_unlock(&mods_mu); return 0; }
+    if (md->loaded) { pthread_mutex_unlock(&mods_mu); return md->m.base; }
+    char buf[2048]; const char *path = find_image(md->file, buf, sizeof buf);
+    if (!path) rt_fatal("the image %s was not found next to %s", md->file, rt_exe_dir);
+    load_image(&md->m, path);
+    add_dispatch(&md->m);
+    bind_imports(&md->m);
+    md->loaded = 1;
+    pthread_mutex_unlock(&mods_mu);
+    rt_log("[rt] loaded %s at 0x%x (%d functions)", md->file, md->m.base, md->m.nfuncs);
+    if (md->m.entry && md->m.entry != md->m.base) {   // DllMain(hinst, DLL_PROCESS_ATTACH, NULL)
+        uint32_t args[3] = {md->m.base, 1, 0};
+        CPU *c = rt_cpu();
+        uint32_t r = guest_call(c, md->m.entry, 3, args);
+        if (!r) rt_log("[rt] %s: DllMain refused to load (0)", md->file);
+    }
+    return md->m.base;
+}
+// GetModuleHandle of a translated DLL: its handle if it is loaded
+uint32_t rt_module_loaded(const char *name) {
+    for (int i = 1; i < nmods; i++) if (mods[i].loaded && basename_match(name, mods[i].file)) return mods[i].m.base;
+    return 0;
+}
+// the translated module whose image holds a (its handle), 0 if none
+uint32_t rt_module_of(uint32_t a) { const RtModule *md = module_at(a); return md ? md->m.base : 0; }
+const char *rt_module_file(uint32_t handle) {
+    for (int i = 0; i < nmods; i++) if (mods[i].loaded && mods[i].m.base == handle) return i ? mods[i].file : rt_game.exe;
+    return NULL;
+}
+// an export of a loaded translated module, by name or ordinal (name < 0x10000), through its export directory
+uint32_t rt_module_export(uint32_t base, uint32_t name_or_ord) {
+    if (!rt_module_file(base)) return 0;
+    uint32_t pe = base + rd32(base + 0x3C);
+    uint32_t dir = rd32(pe + 0x78), dsize = rd32(pe + 0x7C);
+    if (!dir) return 0;
+    uint32_t e = base + dir;
+    uint32_t ordbase = rd32(e + 16), nf = rd32(e + 20), nn = rd32(e + 24);
+    uint32_t af = base + rd32(e + 28), an = base + rd32(e + 32), ao = base + rd32(e + 36);
+    uint32_t idx = 0xFFFFFFFFu;
+    if (name_or_ord < 0x10000) idx = name_or_ord - ordbase;
+    else {
+        const char *want = G2H(name_or_ord);
+        int lo = 0, hi = (int)nn - 1;   // names are sorted
+        while (lo <= hi) {
+            int k = (lo + hi) / 2;
+            int cmp = strcmp(G2H(base + rd32(an + 4 * k)), want);
+            if (!cmp) { idx = rd16(ao + 2 * k); break; }
+            if (cmp < 0) lo = k + 1; else hi = k - 1;
+        }
+    }
+    if (idx >= nf) return 0;
+    uint32_t r = rd32(af + 4 * idx);
+    if (!r || (r >= dir && r < dir + dsize)) return 0;   // forwarders are not supported
+    return base + r;
+}
+// VirtualQuery (MEMORY_BASIC_INFORMATION at mbi): a loaded image is reported section by section (MEM_IMAGE, with
+// the sections' protections: a conservative GC such as Mono's scans the writable ones as roots), everything else
+// as the allocator knows it
+int rt_vquery(uint32_t a, uint32_t mbi) {
+    const RtModule *md = module_at(a);
+    if (md) {
+        const GModule *m = &md->m;
+        uint32_t lo = m->base, hi = m->base + 0x1000, prot = 0x02;   // the header page
+        if (a >= hi) {
+            for (int i = 0; i < m->nsections; i++) {
+                const GSection *s = &m->sections[i];
+                uint32_t s0 = s->va & ~0xFFFu, s1 = (s->va + (s->vsize ? s->vsize : s->fsize) + 0xFFF) & ~0xFFFu;
+                if (i + 1 < m->nsections) s1 = m->sections[i + 1].va & ~0xFFFu;
+                else if (s1 < m->base + m->size) s1 = (m->base + m->size + 0xFFF) & ~0xFFFu;
+                if (a >= s0 && a < s1) {
+                    lo = s0; hi = s1;
+                    int x = (s->flags & 0x20000000) != 0, w = (s->flags & 0x80000000) != 0;
+                    prot = x ? (w ? 0x40 : 0x20) : (w ? 0x04 : 0x02);
+                    break;
+                }
+            }
+        }
+        wr32(mbi + 0, lo); wr32(mbi + 4, m->base); wr32(mbi + 8, 0x80); wr32(mbi + 12, hi - lo);
+        wr32(mbi + 16, 0x1000); wr32(mbi + 20, prot); wr32(mbi + 24, 0x1000000);   // MEM_COMMIT, MEM_IMAGE
+        return 1;
+    }
+    uint32_t base, size, state, prot;
+    if (a < 0x01000000u) {   // below the allocator's range: free up to the next image (or the range's start)
+        uint32_t next = 0x01000000u;
+        for (int i = 0; i < nmods; i++) if (mods[i].loaded && mods[i].m.base > a && mods[i].m.base < next) next = mods[i].m.base;
+        base = a & ~0xFFFu; size = next - base; state = 0x10000; prot = 1;
+    } else {
+        gvm_query(a, &base, &size, &state, &prot);
+        // an image's reserved range that is not loaded yet, or the free run up to the next image
+        for (int i = 0; i < nmods; i++) {
+            const GModule *m = &mods[i].m;
+            if (!mods[i].loaded && a >= m->base && a < m->base + m->size) { base = m->base; size = m->size; state = 0x2000; prot = 1; }
+            else if (mods[i].loaded && m->base > base && m->base < base + size) size = m->base - base;
+        }
+    }
+    wr32(mbi + 0, base); wr32(mbi + 4, state == 0x10000 ? 0 : base); wr32(mbi + 8, state == 0x10000 ? 0 : 4);
+    wr32(mbi + 12, size); wr32(mbi + 16, state); wr32(mbi + 20, state == 0x1000 ? prot : 0); wr32(mbi + 24, state == 0x10000 ? 0 : 0x20000);
+    return 1;
+}
+// the loaded modules, for psapi: index 0 is the exe; returns 0 past the last
+int rt_module_info(int i, uint32_t *base, uint32_t *size, uint32_t *entry, const char **file) {
+    int k = -1;
+    for (int j = 0; j < nmods; j++) if (mods[j].loaded && ++k == i) {
+        *base = mods[j].m.base; *size = mods[j].m.size; *entry = mods[j].m.entry; *file = j ? mods[j].file : rt_game.exe;
+        return 1;
+    }
+    return 0;
+}
+// every module's imports, for GetProcAddress on a Windows DLL (the shims the translator bound by name)
+gfn rt_import_in_modules(const char *dll, const char *name, int (*match)(const char *full, const char *dll)) {
+    for (int i = 0; i < nmods; i++) {
+        const GModule *m = &mods[i].m;
+        for (int k = 0; k < m->nimports; k++) {
+            const char *bang = strchr(m->imports[k].name, '!');
+            if (bang && !strcmp(bang + 1, name) && (!dll || match(m->imports[k].name, dll))) return m->imports[k].fn;
+        }
+    }
+    return NULL;
 }
 
 static void process_init(void) {
@@ -540,10 +708,16 @@ void rt_init(const char *image_path) {
     struct sigaction sa = {0};
     sa.sa_sigaction = crash_handler; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
-    load_image(image_path);
-    build_dispatch();
+    if (!nmods) nmods = 1;
+    mods[0] = (RtModule){{"main", gfuncs, ngfuncs, gimports, ngimports, gsections, ngsections, gimage_base, gimage_size, gentry}, rt_game.image, 1};
+    // the DLLs' address ranges are kept free for them (they are translated for their own base)
+    for (int i = 1; i < nmods; i++)
+        if (mods[i].m.base >= 0x01000000u && !gvm_alloc(mods[i].m.base, mods[i].m.size, 0, 1))
+            rt_fatal("the address range of %s (0x%x) is taken", mods[i].file, mods[i].m.base);
+    load_image(&mods[0].m, image_path);
+    add_dispatch(&mods[0].m);
     process_init();
-    rt_bind_imports();
+    bind_imports(&mods[0].m);
 }
 
 void rt_cocoa_run(void (*fn)(void));
