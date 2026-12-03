@@ -194,6 +194,13 @@ void *rt_cocoa_create_window(uint32_t hwnd, const char *title, int w, int h) {
     return (__bridge_retained void *)layer;
 }
 
+// the back buffer's size only: a fullscreen window keeps the screen's size and scales the frame to it
+void rt_cocoa_set_drawable_size(uint32_t hwnd, int w, int h) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *win = windows[@(hwnd)];
+        if (win) ((CAMetalLayer *)win.contentView.layer).drawableSize = CGSizeMake(w, h);
+    });
+}
 void rt_cocoa_set_size(uint32_t hwnd, int w, int h) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *win = windows[@(hwnd)];
@@ -207,8 +214,9 @@ void rt_cocoa_set_size(uint32_t hwnd, int w, int h) {
 int rt_cocoa_set_fullscreen(uint32_t hwnd, int on) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *win = windows[@(hwnd)];
+        int is = win && (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        rt_log("[cocoa] fullscreen %s for 0x%x (window %s, now %s)", on ? "on" : "off", hwnd, win ? "found" : "missing", is ? "fullscreen" : "windowed");
         if (!win) return;
-        int is = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
         if (is != (on != 0)) [win toggleFullScreen:nil];
     });
     return 1;
@@ -273,7 +281,7 @@ void rt_cocoa_screen_pixels(int *w, int *h) {
 // ---- automation, for scripted runs (benchmarks): RT_AUTOKEYS="<seconds>:<key>[,...]" presses keys at those times
 // after launch, with the game window brought to the front. Keys: ret esc space up down left right, or a macOS key
 // code number; key/ms holds it that long (default 150). Controller buttons (slot 0): a b x y start back pup pdown
-// pleft pright. Some game dialogs only take keys that come from outside the process (System Events); a script can
+// pleft pright; quit: Cmd-Q. Some game dialogs only take keys that come from outside the process (System Events); a script can
 // wait for the "[auto] saved data read" log line and send those itself.
 static void autokey_internal(unsigned short code, int down);
 // real key events, posted to this process (they take the normal keyboard path: AppKit -> the view -> DirectInput state
@@ -343,6 +351,11 @@ static void autokeys_schedule(const char *e) {
         static const struct { const char *n; uint16_t b; } pad[] = {{"a", 0x1000}, {"b", 0x2000}, {"x", 0x4000}, {"y", 0x8000},
             {"start", 0x10}, {"back", 0x20}, {"pup", 0x1}, {"pdown", 0x2}, {"pleft", 0x4}, {"pright", 0x8}};
         uint16_t pb = 0; for (unsigned i = 0; i < sizeof pad / sizeof *pad; i++) if (!strcmp(k, pad[i].n)) pb = pad[i].b;
+        if (!strcmp(k, "quit")) {   // what Cmd-Q does (scripts can time a shutdown)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                rt_log("[auto] quit"); [NSApp terminate:nil]; });
+            continue;
+        }
         if (pb) {   // controller buttons (misc.c: a virtual controller in slot 0)
             extern volatile uint16_t rt_auto_pad; extern int rt_auto_pad_on;
             rt_auto_pad_on = 1;

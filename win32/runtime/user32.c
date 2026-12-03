@@ -11,7 +11,7 @@ void rt_cocoa_screen_size(int *w, int *h);
 extern uint8_t rt_keys[256];
 extern int rt_mouse_x, rt_mouse_y;
 typedef struct { int used; void *layer; uint32_t wndproc, style, exstyle; int x, y, w, h; int visible; char title[128];
-                 struct { char k[32]; uint32_t v; } props[16]; uint32_t userdata; } Wnd;
+                 struct { char k[32]; uint32_t v; } props[16]; uint32_t userdata; int fullscreen; } Wnd;
 static WClass classes[64]; static int nclasses;
 static Wnd wnds[64];
 #define HWND_OF(i) (0x00010000u + 0x10u * (uint32_t)(i))
@@ -23,9 +23,11 @@ int rt_screen_w = 1920, rt_screen_h = 1080;
 typedef struct { uint32_t hwnd, msg, wp, lp; } Msg;
 static Msg queue[256]; static int qh, qt;
 static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;   // GetMessage waits on it
 void rt_post_message(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
     pthread_mutex_lock(&q_mu);
     if ((qt + 1) % 256 != qh) { queue[qt] = (Msg){hwnd, msg, wp, lp}; qt = (qt + 1) % 256; }
+    pthread_cond_broadcast(&q_cv);
     pthread_mutex_unlock(&q_mu);
 }
 static int trace_msg = -1;
@@ -90,12 +92,36 @@ static uint32_t create_window(CPU *c, int wide) {
 }
 SHIM(user32_CreateWindowExA, 12) { return create_window(c, 0); }
 SHIM(user32_CreateWindowExW, 12) { return create_window(c, 1); }
-SHIM(user32_DestroyWindow, 1) {
-    rt_log("[user32] DestroyWindow(0x%x) from 0x%x", ARG(0), rd32(c->esp)); Wnd *w = wget(ARG(0)); if (w) { send(c, ARG(0), 0x0002, 0, 0); w->used = 0; } return 1; }
+static uint32_t destroy_window(CPU *c, uint32_t hwnd) {
+    Wnd *w = wget(hwnd); if (!w) return 0;
+    send(c, hwnd, 0x0002, 0, 0);   // WM_DESTROY
+    send(c, hwnd, 0x0082, 0, 0);   // WM_NCDESTROY
+    w->used = 0; return 1;
+}
+SHIM(user32_DestroyWindow, 1) { rt_log("[user32] DestroyWindow(0x%x) from 0x%x", ARG(0), rd32(c->esp)); return destroy_window(c, ARG(0)); }
 SHIM(user32_ShowWindow, 2) { Wnd *w = wget(ARG(0)); int was = w && w->visible; if (w) w->visible = ARG(1) != 0; return (uint32_t)was; }
 SHIM(user32_UpdateWindow, 1) { return 1; }
-SHIM(user32_DefWindowProcA, 4) { return ARG(1) == 0x0081 ? 1 : 0; }
-SHIM(user32_DefWindowProcW, 4) { return ARG(1) == 0x0081 ? 1 : 0; }
+// what Windows does by default: WM_NCCREATE goes on, WM_CLOSE (the close button, Cmd-Q) destroys the window, whose
+// WM_DESTROY handler then posts the quit message
+static uint32_t def_window_proc(CPU *c) {
+    switch (ARG(1)) {
+    case 0x0081: return 1;
+    case 0x0010: destroy_window(c, ARG(0)); return 0;
+    default: return 0;
+    }
+}
+SHIM(user32_DefWindowProcA, 4) { return def_window_proc(c); }
+SHIM(user32_DefWindowProcW, 4) { return def_window_proc(c); }
+SHIM(user32_GetWindowLongA, 2) {
+    Wnd *w = wget(ARG(0)); if (!w) return 0;
+    switch ((int32_t)ARG(1)) {
+    case -4: return w->wndproc; case -16: return w->style; case -20: return w->exstyle; case -21: return w->userdata;
+    default: return 0;
+    }
+}
+void I_user32_SetWindowLongA(CPU *c);
+RAWSHIM(user32_GetWindowLongW) { I_user32_GetWindowLongA(c); }
+RAWSHIM(user32_SetWindowLongW) { I_user32_SetWindowLongA(c); }
 SHIM(user32_SetWindowLongA, 3) {
     Wnd *w = wget(ARG(0)); if (!w) return 0;
     int32_t i = (int32_t)ARG(1); uint32_t v = ARG(2), old = 0;
@@ -127,11 +153,28 @@ static void wr_rect(uint32_t r, int l, int t, int rr, int b) { wr32(r, (uint32_t
 SHIM(user32_GetWindowRect, 2) { Wnd *w = wget(ARG(0)); if (!w) return 0; wr_rect(ARG(1), w->x, w->y, w->x + w->w, w->y + w->h); return 1; }
 SHIM(user32_GetClientRect, 2) { Wnd *w = wget(ARG(0)); if (!w) return 0; wr_rect(ARG(1), 0, 0, w->w, w->h); return 1; }
 SHIM(user32_AdjustWindowRect, 3) { return 1; }
+// Fullscreen, Windows style, is a window without a caption (WS_POPUP) covering the monitor, or the display mode the
+// game switched to (ChangeDisplaySettings): such a window becomes a macOS fullscreen window, whose layer scales the
+// game's frame to the screen; any other shape is a normal window of that size
+int rt_cocoa_set_fullscreen(uint32_t hwnd, int on);
+void rt_cocoa_set_drawable_size(uint32_t hwnd, int w, int h);
+extern int rt_fs_mode_w, rt_fs_mode_h;
+static void window_shape(uint32_t hwnd, Wnd *w) {
+    if (!w->layer) return;
+    int mw = rt_fs_mode_w ? rt_fs_mode_w : 1920, mh = rt_fs_mode_h ? rt_fs_mode_h : 1080;   // api_unity.c: the monitor
+    int fs = !(w->style & 0x00C00000u) && w->x <= 0 && w->y <= 0 && w->x + w->w >= mw && w->y + w->h >= mh;
+    if (fs != w->fullscreen) {
+        rt_log("[user32] window 0x%x %dx%d at %d,%d style 0x%x: %s", hwnd, w->w, w->h, w->x, w->y, w->style, fs ? "fullscreen" : "windowed");
+        w->fullscreen = fs; rt_cocoa_set_fullscreen(hwnd, fs);
+    }
+    if (fs) rt_cocoa_set_drawable_size(hwnd, w->w, w->h); else rt_cocoa_set_size(hwnd, w->w, w->h);
+}
 SHIM(user32_SetWindowPos, 7) {
     Wnd *w = wget(ARG(0)); if (!w) return 0;
     uint32_t fl = ARG(6);
     if (!(fl & 2)) { w->x = (int32_t)ARG(2); w->y = (int32_t)ARG(3); }
-    if (!(fl & 1)) { w->w = (int32_t)ARG(4); w->h = (int32_t)ARG(5); if (w->layer) rt_cocoa_set_size(ARG(0), w->w, w->h); }
+    if (!(fl & 1)) { w->w = (int32_t)ARG(4); w->h = (int32_t)ARG(5); }
+    if (!(fl & 3) || !(fl & 1) || (fl & 0x20)) window_shape(ARG(0), w);   // moved, sized or SWP_FRAMECHANGED
     return 1;
 }
 SHIM(user32_GetSystemMetrics, 1) {
@@ -142,16 +185,42 @@ SHIM(user32_SystemParametersInfoA, 4) {
     if (ARG(0) == 0x30 && ARG(2)) { wr_rect(ARG(2), 0, 0, rt_screen_w, rt_screen_h); return 1; }   // SPI_GETWORKAREA
     return 1;
 }
-SHIM(user32_PeekMessageA, 5) {
-    uint32_t m = ARG(0), rm = ARG(4) & 1;
+// PeekMessage(msg, hwnd, first, last, flags): the first queued message that passes the filters (hwnd 0: any window and
+// the thread's own messages, -1: only those; first = last = 0: any message), removed with PM_REMOVE
+static int take_message(uint32_t m, uint32_t hw, uint32_t lo, uint32_t hi, int rm, int wait) {
     pthread_mutex_lock(&q_mu);
-    if (qh == qt) { pthread_mutex_unlock(&q_mu); return 0; }
-    Msg x = queue[qh]; if (rm) qh = (qh + 1) % 256;
+    int k;
+again:
+    k = qh;
+    for (; k != qt; k = (k + 1) % 256) {
+        const Msg *q = &queue[k];
+        if (hw == 0xFFFFFFFFu ? q->hwnd != 0 : hw && q->hwnd != hw) continue;
+        if ((lo || hi) && (q->msg < lo || q->msg > hi) && q->msg != 0x0012) continue;   // WM_QUIT always passes
+        break;
+    }
+    if (k == qt) {
+        if (!wait) { pthread_mutex_unlock(&q_mu); return 0; }
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 50000000;
+        if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+        pthread_cond_timedwait(&q_cv, &q_mu, &ts);
+        goto again;
+    }
+    Msg x = queue[k];
+    if (rm) {   // close the gap: later messages keep their order
+        for (int j = k; j != qh; ) { int p = (j + 255) % 256; queue[j] = queue[p]; j = p; }
+        qh = (qh + 1) % 256;
+    }
     pthread_mutex_unlock(&q_mu);
     wr32(m, x.hwnd); wr32(m + 4, x.msg); wr32(m + 8, x.wp); wr32(m + 12, x.lp); wr32(m + 16, 0); wr32(m + 20, 0); wr32(m + 24, 0);
-    return 1;
+    return x.msg == 0x0012 ? 2 : 1;
 }
+SHIM(user32_PeekMessageA, 5) { return take_message(ARG(0), ARG(1), ARG(2), ARG(3), ARG(4) & 1, 0) != 0; }
+// GetMessage: waits for a message; 0 for WM_QUIT
+SHIM(user32_GetMessageA, 4) { return take_message(ARG(0), ARG(1), ARG(2), ARG(3), 1, 1) == 2 ? 0 : 1; }
+RAWSHIM(user32_GetMessageW) { I_user32_GetMessageA(c); }
 SHIM(user32_TranslateMessage, 1) { return 0; }
+void I_user32_DispatchMessageW(CPU *c);
+RAWSHIM(user32_DispatchMessageA) { I_user32_DispatchMessageW(c); }
 SHIM(user32_DispatchMessageW, 1) { uint32_t m = ARG(0); return send(c, rd32(m), rd32(m + 4), rd32(m + 8), rd32(m + 12)); }
 SHIM(user32_SendMessageA, 4) { if (trace_msg > 0) rt_log("[user32] SendMessageA(0x%x) from 0x%x", ARG(1), rd32(c->esp)); return send(c, ARG(0), ARG(1), ARG(2), ARG(3)); }
 SHIM(user32_SendMessageW, 4) { if (trace_msg > 0) rt_log("[user32] SendMessageW(0x%x) from 0x%x", ARG(1), rd32(c->esp)); return send(c, ARG(0), ARG(1), ARG(2), ARG(3)); }

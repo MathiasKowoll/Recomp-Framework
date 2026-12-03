@@ -262,7 +262,16 @@ SHIM(user32_EnumDisplaySettingsA, 3) {
     wr16(d + 36, 156); wr32(d + 40, 0x5C0000); wr32(d + 104, 32); wr32(d + 108, w); wr32(d + 112, h); wr32(d + 120, 60);
     return 1;
 }
-SHIM(user32_ChangeDisplaySettingsA, 2) { return 0; }   // DISP_CHANGE_SUCCESSFUL (the window adapts instead)
+// DISP_CHANGE_SUCCESSFUL: the display keeps its mode; the mode asked for tells user32.c's SetWindowPos what a
+// fullscreen window looks like (a popup covering it), and NULL (back to the desktop mode) ends that
+int rt_fs_mode_w, rt_fs_mode_h;
+SHIM(user32_ChangeDisplaySettingsA, 2) {
+    uint32_t d = ARG(0);
+    if (d && (rd32(d + 40) & 0x180000) == 0x180000) { rt_fs_mode_w = (int)rd32(d + 108); rt_fs_mode_h = (int)rd32(d + 112); }
+    else if (!d) rt_fs_mode_w = rt_fs_mode_h = 0;
+    rt_log("[user32] ChangeDisplaySettings(%dx%d, 0x%x)", d ? (int)rd32(d + 108) : 0, d ? (int)rd32(d + 112) : 0, ARG(1));
+    return 0;
+}
 SHIM(user32_EnumDisplayMonitors, 4) {
     uint32_t w, h; screen_size(&w, &h);
     uint32_t r = gmalloc(16); wr32(r, 0); wr32(r + 4, 0); wr32(r + 8, w); wr32(r + 12, h);
@@ -306,19 +315,16 @@ SHIM(user32_PtInRect, 3) { uint32_t r = ARG(0); int32_t x = (int32_t)ARG(1), y =
     return x >= (int32_t)rd32(r) && x < (int32_t)rd32(r + 8) && y >= (int32_t)rd32(r + 4) && y < (int32_t)rd32(r + 12); }
 STUB(user32_CreateIconIndirect, 1, 0x5000) STUB(user32_DestroyCursor, 1, 1)
 STUB(user32_LoadImageA, 6, 0x6000)
-STUB(user32_DispatchMessageA, 1, 0)
 STUB(user32_EnableWindow, 2, 0)
 STUB(user32_EnumWindows, 2, 1)
 SHIM(user32_GetAncestor, 2) { return ARG(0); }
 STUB(user32_GetCaretBlinkTime, 0, 530)
 STUB(user32_GetClipboardData, 1, 0) STUB(user32_IsClipboardFormatAvailable, 1, 0) STUB(user32_OpenClipboard, 1, 0)
 STUB(user32_GetDC, 1, 0x7000) STUB(user32_ReleaseDC, 2, 1)
-STUB(user32_GetMessageA, 4, 0)
 STUB(user32_GetMessageExtraInfo, 0, 0)
 STUB(user32_GetParent, 1, 0)
 STUB(user32_GetRawInputDeviceInfoW, 4, 0xFFFFFFFFu)
 SHIM(user32_GetRawInputDeviceList, 3) { if (ARG(1)) wr32(ARG(1), 0); return 0; }
-STUB(user32_GetWindowLongA, 2, 0) STUB(user32_GetWindowLongW, 2, 0) STUB(user32_SetWindowLongW, 3, 0)
 SHIM(user32_GetWindowPlacement, 2) { wr32(ARG(1) + 8, 1); return 1; }   // showCmd SW_SHOWNORMAL
 STUB(user32_IsWindowVisible, 1, 1)
 SHIM(user32_MessageBoxW, 4) {

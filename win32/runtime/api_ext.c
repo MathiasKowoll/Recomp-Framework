@@ -85,7 +85,12 @@ SHIM(ws2_32_ord151, 2) { return 0; }                           // __WSAFDIsSet
 SOCK_STUB(1, 3) SOCK_STUB(2, 3) SOCK_STUB(3, 1) SOCK_STUB(4, 3) SOCK_STUB(5, 3) SOCK_STUB(6, 3) SOCK_STUB(7, 5)
 SOCK_STUB(10, 3) SOCK_STUB(13, 2) SOCK_STUB(16, 4) SOCK_STUB(17, 6) SOCK_STUB(18, 5) SOCK_STUB(19, 4)
 SOCK_STUB(20, 6) SOCK_STUB(21, 5) SOCK_STUB(22, 2) SOCK_STUB(23, 3) SOCK_STUB(57, 2)
-SHIM(ws2_32_ord12, 1) { return 0; }                            // inet_ntoa
+SHIM(ws2_32_ord12, 1) {                                         // inet_ntoa: one static buffer, as Windows' per thread
+    static uint32_t buf; if (!buf) buf = gmalloc(16);
+    uint32_t a = ARG(0);   // network order: the first byte in memory is the first number
+    snprintf((char *)G2H(buf), 16, "%u.%u.%u.%u", a & 0xFF, (a >> 8) & 0xFF, (a >> 16) & 0xFF, a >> 24);
+    return buf;
+}
 SHIM(ws2_32_ord51, 3) { wsa_error = WSAENETDOWN; return 0; }   // gethostbyaddr
 SHIM(ws2_32_ord52, 1) { wsa_error = WSAENETDOWN; return 0; }   // gethostbyname
 SHIM(ws2_32_ord53, 1) { return 0; }                            // getprotobyname

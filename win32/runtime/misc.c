@@ -18,6 +18,7 @@ SHIM(winmm_timeEndPeriod, 1) { return 0; }
 SHIM(advapi32_RegOpenKeyExA, 5) { return 2; }   // ERROR_FILE_NOT_FOUND
 SHIM(advapi32_RegQueryValueExA, 6) { return 2; }
 SHIM(advapi32_RegCloseKey, 1) { return 0; }
+SHIM(advapi32_RegFlushKey, 1) { return 0; }   // Mono's RegistryKey.Close flushes; nothing is written yet
 
 // ---- shell32 ----
 SHIM(shell32_SHGetFolderPathA, 5) {
