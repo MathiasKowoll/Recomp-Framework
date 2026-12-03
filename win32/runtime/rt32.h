@@ -59,6 +59,7 @@ void rt_tls_pin(uint32_t ret, uint32_t slot);  // the TlsAlloc returning to gues
 
 // guest address space
 uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot);   // VirtualAlloc-like; 0 on failure
+uint32_t gvm_reserve_for_map(uint32_t size);   // reserved, not zeroed: the caller maps host pages over it at once
 int gvm_free(uint32_t addr);
 int gvm_protect(uint32_t addr, uint32_t size, uint32_t prot);
 int gvm_query(uint32_t addr, uint32_t *base, uint32_t *size, uint32_t *state, uint32_t *prot, uint32_t *alloc_base);

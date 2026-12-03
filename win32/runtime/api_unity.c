@@ -133,16 +133,12 @@ SHIM(oleaut32_ord8, 1) { memset(G2H(ARG(0)), 0, 16); return 0; }       // Varian
 SHIM(oleaut32_ord9, 1) { wr16(ARG(0), 0); return 0; }                  // VariantClear
 STUB(oleaut32_ord12, 4, 0x80004001u)                                   // VariantChangeType
 
-// ---------------- winmm: no waveOut / waveIn devices ----------------
+// ---------------- winmm: no waveIn devices (waveOut: waveout.c) ----------------
 #define MMSYSERR_BADDEVICEID 2
-STUB(winmm_waveOutGetNumDevs, 0, 0)
 STUB(winmm_waveInGetNumDevs, 0, 0)
-STUB(winmm_waveOutGetDevCapsA, 3, MMSYSERR_BADDEVICEID) STUB(winmm_waveOutGetDevCapsW, 3, MMSYSERR_BADDEVICEID)
 STUB(winmm_waveInGetDevCapsA, 3, MMSYSERR_BADDEVICEID) STUB(winmm_waveInGetDevCapsW, 3, MMSYSERR_BADDEVICEID)
-STUB(winmm_waveOutOpen, 6, MMSYSERR_BADDEVICEID) STUB(winmm_waveInOpen, 6, MMSYSERR_BADDEVICEID)
-STUB(winmm_waveOutClose, 1, 5) STUB(winmm_waveInClose, 1, 5)   // MMSYSERR_INVALHANDLE
-STUB(winmm_waveOutPrepareHeader, 3, 5) STUB(winmm_waveOutUnprepareHeader, 3, 5) STUB(winmm_waveOutWrite, 3, 5)
-STUB(winmm_waveOutReset, 1, 5) STUB(winmm_waveOutGetPosition, 3, 5)
+STUB(winmm_waveInOpen, 6, MMSYSERR_BADDEVICEID)
+STUB(winmm_waveInClose, 1, 5)   // MMSYSERR_INVALHANDLE
 STUB(winmm_waveInPrepareHeader, 3, 5) STUB(winmm_waveInUnprepareHeader, 3, 5) STUB(winmm_waveInAddBuffer, 3, 5)
 STUB(winmm_waveInStart, 1, 5) STUB(winmm_waveInReset, 1, 5)
 // msacm32: no codecs

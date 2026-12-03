@@ -62,7 +62,7 @@ $(MODBUILD)/lib$(1).a: $$(patsubst %.c,$$(MODBUILD)/%.o,$$(sort $$(wildcard $(3)
 W32_MODULE_LIBS += $(MODBUILD)/lib$(1).a
 endef
 
-W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c api_unity.c seh32.c interp32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c
+W32_RT_C ?= rt32.c native32.c imports.c kernel32.c module32.c api_ext.c api_unity.c seh32.c interp32.c crt.c user32.c misc.c com32.c dinput8.c steam32.c wmvcore.c xaudio2_9.c waveout.c dsound.c
 W32_RT_M ?= cocoa32.m mtl_render.m
 # the Direct3D 9 backend: dxvk (default) runs the game's D3D9 calls on DXVK + KosmicKrisp through the d3d9 bridge, for
 # prototyping; none for a game with its own native renderer (no bridge, no DXVK or Vulkan in the build or the app)

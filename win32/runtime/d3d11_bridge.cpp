@@ -120,20 +120,27 @@ void slow_check(Wrap *w, const ComMethod *m, double t0) {
     if (ms >= slow_ms()) rt_log("[d3d11] slow: %s::%s %.1f ms", w->base.cls->name, m->name, ms);
 }
 
+void windows_validate();
+uint64_t g_draws;   // draw calls since the last FPS line
+uint64_t g_stats_maps();
+uint32_t g_window_mb();
 // RT_FPS_LOG=1: frames per second (Presents) every 5 seconds, with the slowest frame of the interval
 void count_frame() {
     static int on = -1;
     if (on < 0) on = getenv("RT_FPS_LOG") != NULL;
     if (!on) return;
-    static double t0, last, worst; static int n;
+    static double t0, last, worst; static int n; static uint64_t maps0;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     double t = ts.tv_sec + ts.tv_nsec * 1e-9;
     if (!t0) { t0 = last = t; return; }
     if (t - last > worst) worst = t - last;
     last = t; n++;
     if (t - t0 >= 5.0) {
-        rt_log("[d3d11] %.1f fps (slowest frame %.1f ms)", n / (t - t0), worst * 1000);
-        t0 = t; n = 0; worst = 0;
+        size_t live; { std::lock_guard<std::mutex> l(g_mu); live = g_wraps.size(); }
+        rt_log("[d3d11] %.1f fps (slowest frame %.1f ms), per frame %.0f draws %.0f maps, %zu objects, windows %u MB",
+               n / (t - t0), worst * 1000, (double)g_draws / n, (double)(g_stats_maps() - maps0) / n, live, g_window_mb());
+        maps0 = g_stats_maps();
+        t0 = t; n = 0; worst = 0; g_draws = 0;
     }
 }
 
@@ -209,7 +216,8 @@ uint32_t forward(CPU *c, ComObj *self, const ComMethod *m) {
         default: rt_fatal("d3d11 bridge: bad signature %s", m->sig);
         }
     }
-    if (w->cls == K_IDXGISwapChain && m->vidx == 8) count_frame();   // IDXGISwapChain::Present
+    if (w->cls == K_IDXGISwapChain && m->vidx == 8) { count_frame(); windows_validate(); }   // IDXGISwapChain::Present
+    else if (w->cls == K_ID3D11DeviceContext && ((m->vidx >= 12 && m->vidx <= 13) || (m->vidx >= 20 && m->vidx <= 21))) g_draws++;
     double t0 = slow_ms() ? now() : 0;
     uint32_t r = reinterpret_cast<Fn>(vfn(w->host, m->vidx))(w->host, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
                                                               a[8], a[9], a[10], a[11], f[0], f[1], f[2], f[3]);
@@ -405,9 +413,31 @@ void window_drop(Window &w) {
     gvm_free(w.guest);
     g_window_bytes -= (uint32_t)(w.h1 - w.h0);
 }
+// Lookups don't ask the kernel: once per frame (Present) every window's host entry is checked against the VM
+// object it was made from, and stale windows are dropped (a chunk DXVK freed and got back at the same address).
+uint64_t g_win_hits, g_win_misses, g_win_stale, g_win_cross, g_win_new;
+void windows_validate() {
+    std::lock_guard<std::mutex> l(g_win_mu);
+    for (auto it = g_windows.begin(); it != g_windows.end();) {
+        uintptr_t e0, e1;
+        uint32_t obj = host_entry(it->second.h0, &e0, &e1);
+        if (obj != it->second.obj || it->second.h1 > e1) { g_win_stale++; window_drop(it->second); it = g_windows.erase(it); }
+        else ++it;
+    }
+}
 // guest address of host p..p+n through a shared window, or 0
 uint32_t window_map(void *p, uint32_t n) {
-    uintptr_t a = (uintptr_t)p, e0, e1;
+    uintptr_t a = (uintptr_t)p;
+    {
+        std::lock_guard<std::mutex> l(g_win_mu);
+        auto it = g_windows.upper_bound(a);   // the last window starting at or below a
+        if (it != g_windows.begin()) {
+            --it;
+            if (a + n <= it->second.h1) { g_win_hits++; return it->second.guest + (uint32_t)(a - it->second.h0); }
+        }
+    }
+    g_win_misses++;
+    uintptr_t e0, e1;
     uint32_t obj = host_entry(a, &e0, &e1);
     if (!obj || a + n > e1) return 0;
     std::lock_guard<std::mutex> l(g_win_mu);
@@ -422,13 +452,14 @@ uint32_t window_map(void *p, uint32_t n) {
     }
     uintptr_t w1 = (a & ~(WIN - 1)) + WIN;
     if (w1 > e1) w1 = e1;
-    if (a + n > w1) return 0;   // crosses a window boundary: the per-stage alias handles it
+    if (a + n > w1) { g_win_cross++; return 0; }   // crosses a window boundary: the per-stage alias handles it
+    g_win_new++;
     uint32_t len = (uint32_t)(w1 - w0);
     if (g_window_bytes + len > WINDOW_BUDGET) {   // over budget: start over (live maps keep their own pages)
         for (auto &kv : g_windows) window_drop(kv.second);
         g_windows.clear();
     }
-    uint32_t g = gvm_alloc(0, len, 0, 1);
+    uint32_t g = gvm_reserve_for_map(len);
     if (!g) return 0;
     mach_vm_address_t dst = (mach_vm_address_t)(uintptr_t)G2H(g);
     vm_prot_t cur, max;
@@ -451,7 +482,7 @@ bool alias_map(Stage &s, void *p, uint32_t n) {
     if (s.alias && s.alias_host == hb && s.alias_len >= len) return true;
     if (s.alias_len < len) {
         alias_drop(s);
-        s.alias = gvm_alloc(0, len, 0, 1);
+        s.alias = gvm_reserve_for_map(len);
         if (!s.alias) return false;
         s.alias_len = (len + 0xFFFFu) & ~0xFFFFu;
     }
@@ -526,12 +557,18 @@ uint32_t sp_Unmap(CPU *c, ComObj *self, const ComMethod *m) {
     ctx->Unmap(reinterpret_cast<ID3D11Resource *>(rw->host), sub);
     static int stats = -1;
     if (stats < 0) stats = getenv("RT_D3D11_STATS") != NULL;
+    if (stats && g_stats.maps % 200000 == 0)
+        rt_log("[d3d11] windows: stale %llu, crossing %llu, new %llu", (unsigned long long)g_win_stale,
+               (unsigned long long)g_win_cross, (unsigned long long)g_win_new);
     if (stats && g_stats.maps % 20000 == 0)
-        rt_log("[d3d11] maps %llu (aliased %llu, remaps %llu), copied in %llu MB, out %llu MB", (unsigned long long)g_stats.maps,
-               (unsigned long long)g_stats.aliased, (unsigned long long)g_stats.remaps,
+        rt_log("[d3d11] maps %llu (aliased %llu, remaps %llu, window hits %llu misses %llu), copied in %llu MB, out %llu MB",
+               (unsigned long long)g_stats.maps, (unsigned long long)g_stats.aliased, (unsigned long long)g_stats.remaps,
+               (unsigned long long)g_win_hits, (unsigned long long)g_win_misses,
                (unsigned long long)(g_stats.bytes_in >> 20), (unsigned long long)(g_stats.bytes_out >> 20));
     return 0;
 }
+uint64_t g_stats_maps() { return g_stats.maps; }
+uint32_t g_window_mb() { return g_window_bytes >> 20; }
 uint32_t sp_GetResourceMinLOD(CPU *c, ComObj *self, const ComMethod *m) {
     auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(reinterpret_cast<Wrap *>(self)->host);
     FPUSH(c, ctx->GetResourceMinLOD(reinterpret_cast<ID3D11Resource *>(unwrap(M(1)))));   // float results come back in st0

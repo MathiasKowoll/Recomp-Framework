@@ -136,6 +136,8 @@ SHIM(kernel32_CreateEventA, 4) {
     LAST_ERROR = 0;
     return h;
 }
+// SetEvent for runtime code (waveout.c's notifications)
+int rt_set_event(uint32_t h) { pthread_mutex_lock(&h_mu); Handle *o = hget(h); if (o) { o->signaled = 1; kick_obj(o); } pthread_mutex_unlock(&h_mu); return o != NULL; }
 SHIM(kernel32_SetEvent, 1) { pthread_mutex_lock(&h_mu); Handle *o = hget(ARG(0)); if (o) { o->signaled = 1; kick_obj(o); } pthread_mutex_unlock(&h_mu); return o != NULL; }
 SHIM(kernel32_ResetEvent, 1) { pthread_mutex_lock(&h_mu); Handle *o = hget(ARG(0)); if (o) o->signaled = 0; pthread_mutex_unlock(&h_mu); return o != NULL; }
 SHIM(kernel32_CreateSemaphoreA, 4) {

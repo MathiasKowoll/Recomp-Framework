@@ -51,7 +51,11 @@ static int host_prot(uint32_t p) {
     }
 }
 
-uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot) {
+static uint32_t gvm_alloc_(uint32_t addr, uint32_t size, int commit, uint32_t prot, int nozero);
+uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot) { return gvm_alloc_(addr, size, commit, prot, 0); }
+// a reservation the caller maps over at once (MAP_FIXED / mach_vm_remap): no zeroing of reused pages
+uint32_t gvm_reserve_for_map(uint32_t size) { return gvm_alloc_(0, size, 0, 1, 1); }
+static uint32_t gvm_alloc_(uint32_t addr, uint32_t size, int commit, uint32_t prot, int nozero) {
     if (!size) return 0;
     uint32_t units = (uint32_t)(((uint64_t)size + VM_GRAN - 1) / VM_GRAN);
     pthread_mutex_lock(&vm_mu);
@@ -83,7 +87,8 @@ uint32_t gvm_alloc(uint32_t addr, uint32_t size, int commit, uint32_t prot) {
     vm_commit_prot[first] = (uint8_t)prot;
     uint32_t ga = VM_LO + first * VM_GRAN;
     // fresh memory reads as zero, like VirtualAlloc's
-    for (uint32_t k = 0; k < units; k++)
+    if (nozero) for (uint32_t k = 0; k < units; k++) vm_dirty[first + k] = 0;
+    else for (uint32_t k = 0; k < units; k++)
         if (vm_dirty[first + k]) {
             uint8_t *h = G2H(ga + k * VM_GRAN);
             mprotect(h, VM_GRAN, PROT_READ | PROT_WRITE);

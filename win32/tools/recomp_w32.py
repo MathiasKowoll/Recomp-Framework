@@ -835,6 +835,13 @@ class FuncGen:
             if m == "movmskps": e(self.wr(d, "(%s.u[0] >> 31) | ((%s.u[1] >> 31) << 1) | ((%s.u[2] >> 31) << 2) | ((%s.u[3] >> 31) << 3)" % (X_, X_, X_, X_), 4))
             else: e(self.wr(d, "(uint32_t)((%s.q[0] >> 63) | ((%s.q[1] >> 63) << 1))" % (X_, X_), 4))
             return True
+        if m == "pmuludq" and self.isx(ops[0]):
+            e("{ XMM s_ = %s, d_ = %s; d_.q[0] = (uint64_t)d_.u[0] * s_.u[0]; d_.q[1] = (uint64_t)d_.u[2] * s_.u[2]; %s = d_; }" % (x128(ops[1]), self.xmm(ops[0]), self.xmm(ops[0])))
+            return True
+        if m == "pinsrw" and self.isx(ops[0]):
+            v = self.rd(ops[1], 4) if ops[1].type == X.X86_OP_REG else self.rd(ops[1], 2)
+            e("%s.w[%d] = (uint16_t)%s;" % (self.xmm(ops[0]), ops[2].imm & 7, v))
+            return True
         if m == "maskmovdqu":   # the bytes of xmm1 whose mask byte (xmm2) has its top bit set, to [edi]
             X_, K_ = self.xmm(ops[0]), self.xmm(ops[1])
             e("{ XMM v = %s, k = %s; for (int q = 0; q < 16; q++) if (k.b[q] & 0x80) wr8(C.edi + q, v.b[q]); }" % (X_, K_))
@@ -968,7 +975,13 @@ class FuncGen:
             return True
         if m in ("movdq2q",): e("%s = %s.q[0];" % (mm(d), self.xmm(ops[1]))); return True
         if m in ("movq2dq",): e("{ XMM x = {0}; x.q[0] = %s; %s = x; }" % (mm(ops[1]), self.xmm(d))); return True
+        if m == "movntq" and self.ismm(ops[1]): e(self.wr(d, mm(ops[1]), 8)); return True
         if not self.ismm(d): raise Unsupported("mmx dest " + m)
+        if m in ("cvttps2pi", "cvtps2pi"):   # two floats (xmm low half or m64) to two int32, truncated / by MXCSR
+            s2 = "%s.q[0]" % self.xmm(ops[1]) if self.isx(ops[1]) else self.rd(ops[1], 8)
+            cv = "cvt_i32(f_.f[%d])" if m == "cvttps2pi" else "cvt_i32(sse_round(c, f_.f[%d]))"
+            e("{ XMM f_ = {0}; f_.q[0] = %s; MM64 r_; r_.i[0] = %s; r_.i[1] = %s; C.mm[%d] = r_.q[0]; }"
+              % (s2, cv % 0, cv % 1, int(self.rn(d.reg)[2]))); return True
         D = mm(d)
         src = rd64(ops[1]) if len(ops) > 1 else None
         imm = ops[-1].imm if ops[-1].type == X.X86_OP_IMM else None
@@ -1003,6 +1016,10 @@ class FuncGen:
               % (src, D, n, fi, fo, sat, fi, fo, n, sat, D)); return True
         if m == "pmaddwd" and src:
             e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}, r_; for (int k = 0; k < 2; k++) r_.i[k] = (int32_t)((uint32_t)(d_.h[2*k] * s_.h[2*k]) + (uint32_t)(d_.h[2*k+1] * s_.h[2*k+1])); %s = r_.q[0]; }" % (src, D, D)); return True
+        if m == "pmuludq" and src:
+            e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}; %s = (uint64_t)d_.u[0] * s_.u[0]; }" % (src, D, D)); return True
+        if m == "pinsrw" and imm is not None:
+            e("{ MM64 d_ = {.q = {%s}}; d_.w[%d] = (uint16_t)%s; %s = d_.q[0]; }" % (D, imm & 3, self.rd(ops[1], 4) if ops[1].type == X.X86_OP_REG else self.rd(ops[1], 2), D)); return True
         if m == "pshufw" and imm is not None:
             e("{ MM64 s_ = {.q = {%s}}, r_; for (int k = 0; k < 4; k++) r_.w[k] = s_.w[(%d >> (2 * k)) & 3]; %s = r_.q[0]; }" % (src, imm, D)); return True
         raise Unsupported("mmx " + m)
