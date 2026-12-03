@@ -146,12 +146,13 @@ APP_ICON       ?=
 APP_FLAGS      ?=
 #   APP_RESOURCES            more files for Contents/Resources (FILE[=NAME] ...), e.g. a native renderer's metallib
 APP_RESOURCES  ?=
-app: $(BUILD)/$(APP_NAME) $(D3D9_LIB) $(firstword $(subst =, ,$(APP_RESOURCES)))
-	@test "$(D3D9_BACKEND)" != dxvk || test -d $(KK_STAGE) || { echo "error: no $(KK_STAGE): run 'make kosmickrisp' first (the Vulkan driver DXVK runs on)" >&2; exit 1; }
+APP_LIBS = $(D3D9_LIB) $(D3D11_LIB)   # the DXVK backend the runtime dlopens (Contents/Frameworks), with KosmicKrisp
+app: $(BUILD)/$(APP_NAME) $(APP_LIBS) $(firstword $(subst =, ,$(APP_RESOURCES)))
+	@test -z "$(strip $(APP_LIBS))" || test -d $(KK_STAGE) || { echo "error: no $(KK_STAGE): run 'make kosmickrisp' first (the Vulkan driver DXVK runs on)" >&2; exit 1; }
 	$(PYTHON) $(FW)/tools/make_app.py $(BUILD)/$(APP_NAME) $(GAME_EXE) "$(BUILD)/$(APP_FILE).app" --name "$(APP_NAME)" \
 	    --display-name "$(APP_DISPLAY)" --bundle-id $(BUNDLE_ID) --category $(APP_CATEGORY) \
 	    --resource "$(APP_IMAGE)=$(APP_IMAGE_NAME)" $(foreach r,$(APP_RESOURCES),--resource "$(r)") \
-	    $(if $(D3D9_LIB),--lib $(D3D9_LIB),--no-vulkan) $(if $(APP_ICON),--icon "$(APP_ICON)") $(APP_FLAGS)
+	    $(if $(strip $(APP_LIBS)),$(foreach l,$(APP_LIBS),--lib $(l)),--no-vulkan) $(if $(APP_ICON),--icon "$(APP_ICON)") $(APP_FLAGS)
 
 clean:
 	rm -rf $(BUILD)
