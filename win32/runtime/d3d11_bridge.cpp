@@ -122,6 +122,7 @@ void slow_check(Wrap *w, const ComMethod *m, double t0) {
 
 void windows_validate();
 uint64_t g_draws;   // draw calls since the last FPS line
+uint64_t g_creates, g_shaders;   // objects / shaders created since the last FPS line
 uint64_t g_stats_maps();
 uint32_t g_window_mb();
 // RT_FPS_LOG=1: frames per second (Presents) every 5 seconds, with the slowest frame of the interval
@@ -129,16 +130,19 @@ void count_frame() {
     static int on = -1;
     if (on < 0) on = getenv("RT_FPS_LOG") != NULL;
     if (!on) return;
-    static double t0, last, worst; static int n; static uint64_t maps0;
+    static double t0, last, worst; static int n, over20; static uint64_t maps0;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     double t = ts.tv_sec + ts.tv_nsec * 1e-9;
     if (!t0) { t0 = last = t; return; }
     if (t - last > worst) worst = t - last;
+    if (t - last > 0.020) over20++;
     last = t; n++;
     if (t - t0 >= 5.0) {
         size_t live; { std::lock_guard<std::mutex> l(g_mu); live = g_wraps.size(); }
-        rt_log("[d3d11] %.1f fps (slowest frame %.1f ms), per frame %.0f draws %.0f maps, %zu objects, windows %u MB",
-               n / (t - t0), worst * 1000, (double)g_draws / n, (double)(g_stats_maps() - maps0) / n, live, g_window_mb());
+        rt_log("[d3d11] %.1f fps (slowest frame %.1f ms, %d over 20 ms), per frame %.0f draws %.0f maps, created %llu (%llu shaders), %zu objects, windows %u MB",
+               n / (t - t0), worst * 1000, over20, (double)g_draws / n, (double)(g_stats_maps() - maps0) / n,
+               (unsigned long long)g_creates, (unsigned long long)g_shaders, live, g_window_mb());
+        g_creates = g_shaders = 0; over20 = 0;
         maps0 = g_stats_maps();
         t0 = t; n = 0; worst = 0; g_draws = 0;
     }
@@ -218,6 +222,7 @@ uint32_t forward(CPU *c, ComObj *self, const ComMethod *m) {
     }
     if (w->cls == K_IDXGISwapChain && m->vidx == 8) { count_frame(); windows_validate(); }   // IDXGISwapChain::Present
     else if (w->cls == K_ID3D11DeviceContext && ((m->vidx >= 12 && m->vidx <= 13) || (m->vidx >= 20 && m->vidx <= 21))) g_draws++;
+    else if (w->cls == K_ID3D11Device && m->name[0] == 'C' && m->name[1] == 'r') { g_creates++; if (strstr(m->name, "Shader")) g_shaders++; }
     double t0 = slow_ms() ? now() : 0;
     uint32_t r = reinterpret_cast<Fn>(vfn(w->host, m->vidx))(w->host, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
                                                               a[8], a[9], a[10], a[11], f[0], f[1], f[2], f[3]);
@@ -280,6 +285,7 @@ uint32_t full_chain(uint32_t w, uint32_t h, uint32_t d) {
     return n;
 }
 uint32_t sp_CreateBuffer(CPU *c, ComObj *self, const ComMethod *m) {
+    g_creates++;
     auto *d = reinterpret_cast<ID3D11Device *>(reinterpret_cast<Wrap *>(self)->host);
     std::vector<D3D11_SUBRESOURCE_DATA> init;
     if (M(2)) init = init_data(M(2), 1);
@@ -289,6 +295,7 @@ uint32_t sp_CreateBuffer(CPU *c, ComObj *self, const ComMethod *m) {
     return fail_log(m, (uint32_t)hr);
 }
 uint32_t sp_CreateTexture1D(CPU *c, ComObj *self, const ComMethod *m) {
+    g_creates++;
     auto *d = reinterpret_cast<ID3D11Device *>(reinterpret_cast<Wrap *>(self)->host);
     auto *desc = (const D3D11_TEXTURE1D_DESC *)gp(M(1));
     std::vector<D3D11_SUBRESOURCE_DATA> init;
@@ -299,6 +306,7 @@ uint32_t sp_CreateTexture1D(CPU *c, ComObj *self, const ComMethod *m) {
     return fail_log(m, (uint32_t)hr);
 }
 uint32_t sp_CreateTexture2D(CPU *c, ComObj *self, const ComMethod *m) {
+    g_creates++;
     auto *d = reinterpret_cast<ID3D11Device *>(reinterpret_cast<Wrap *>(self)->host);
     auto *desc = (const D3D11_TEXTURE2D_DESC *)gp(M(1));
     std::vector<D3D11_SUBRESOURCE_DATA> init;
@@ -309,6 +317,7 @@ uint32_t sp_CreateTexture2D(CPU *c, ComObj *self, const ComMethod *m) {
     return fail_log(m, (uint32_t)hr);
 }
 uint32_t sp_CreateTexture3D(CPU *c, ComObj *self, const ComMethod *m) {
+    g_creates++;
     auto *d = reinterpret_cast<ID3D11Device *>(reinterpret_cast<Wrap *>(self)->host);
     auto *desc = (const D3D11_TEXTURE3D_DESC *)gp(M(1));
     std::vector<D3D11_SUBRESOURCE_DATA> init;
@@ -321,6 +330,7 @@ uint32_t sp_CreateTexture3D(CPU *c, ComObj *self, const ComMethod *m) {
 // D3D11_INPUT_ELEMENT_DESC: {LPCSTR SemanticName; UINT SemanticIndex, Format, InputSlot, AlignedByteOffset,
 // InputSlotClass, InstanceDataStepRate}, 28 bytes in the guest
 uint32_t sp_CreateInputLayout(CPU *c, ComObj *self, const ComMethod *m) {
+    g_creates++;
     auto *d = reinterpret_cast<ID3D11Device *>(reinterpret_cast<Wrap *>(self)->host);
     uint32_t g = M(1), n = M(2);
     std::vector<D3D11_INPUT_ELEMENT_DESC> e(n);
@@ -735,6 +745,25 @@ bool load_backend() {
     setenv("DXVK_SHADER_CACHE_PATH", logs.c_str(), 0);
     setenv("DXVK_STATE_CACHE_PATH", logs.c_str(), 0);
     setenv("DXVK_FRAME_RATE", "0", 0);   // CAMetalLayer's vsync paces the frames
+    // Frame pacing on the display's held rates: presents no sooner than midway between the target's frame time and
+    // the next faster rate the panel can hold (KosmicKrisp's MESA_KK_PRESENT_MIN_INTERVAL). A 120 Hz ProMotion panel
+    // holds 240/n Hz, so 60 -> 80 is the next one and the interval is 14.6 ms. RT_TARGET_FPS (default 60, 0: off)
+    // or MESA_KK_PRESENT_MIN_INTERVAL itself override it.
+    {
+        const char *t = getenv("RT_TARGET_FPS");
+        int target = t ? atoi(t) : 60, hz = rt_cocoa_refresh_hz();
+        if (target > 0 && hz > target && hz % target == 0) {
+            double next = hz == 120 ? 240.0 / (240 / target - 1) : (double)hz / (hz / target - 1);
+            char v[32]; snprintf(v, sizeof v, "%.5f", (1.0 / target + 1.0 / next) / 2);
+            if (!getenv("MESA_KK_PRESENT_MIN_INTERVAL")) {
+                setenv("MESA_KK_PRESENT_MIN_INTERVAL", v, 1);
+                rt_log("[d3d11] frame pacing: %d fps on a %d Hz display, presents at least %s s apart", target, hz, v);
+            }
+        }
+        // the game's own vsync switch off (Present with sync interval 0) would run past the target: every present
+        // waits for the display, so the pacing above holds whatever the game's options say
+        if (target > 0 && hz >= target && hz % target == 0 && !getenv("DXVK_CONFIG")) setenv("DXVK_CONFIG", "dxgi.syncInterval = 1", 1);
+    }
     // the configuration is ours too: the working directory is the game's, which may hold a dxvk.conf for Wine
     setenv("DXVK_CONFIG_FILE", (logs + "/dxvk.conf").c_str(), 0);
     const char *dir = getenv("RT_DXVK_DIR");

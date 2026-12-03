@@ -1,0 +1,41 @@
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -358,7 +358,22 @@
+       [commandBuffer commit];
+ 
+       *drawable_ptr = nil;
++   }
++}
++
++/* MESA_KK_PRESENT_MIN_INTERVAL=<seconds>: present each frame no sooner than that after the previous one
++ * (-[MTLDrawable presentAfterMinimumDuration:]). A ProMotion panel shows frames at 240/n Hz; FIFO alone lets two
++ * queued frames go out one 120 Hz refresh apart and then wait, so a game held at 60 alternates short and long
++ * frames. An interval between two held rates (14.6 ms for 60 on such a panel) keeps every frame on the 60 Hz slot. */
++static double
++present_min_interval(void)
++{
++   static double v = -1;
++   if (v < 0) {
++      const char *e = getenv("MESA_KK_PRESENT_MIN_INTERVAL");
++      v = e ? atof(e) : 0;
+    }
++   return v;
+ }
+ 
+ void
+@@ -385,8 +400,13 @@
+             [blit copyFromTexture:src toTexture:drawable.texture];
+             [blit endEncoding];
+          }
+-         [cb presentDrawable:drawable];
++         if (present_min_interval() > 0)
++            [cb presentDrawable:drawable afterMinimumDuration:present_min_interval()];
++         else
++            [cb presentDrawable:drawable];
+          [cb commit];
++      } else if (present_min_interval() > 0) {
++         [drawable presentAfterMinimumDuration:present_min_interval()];
+       } else {
+          [drawable present];
+       }
