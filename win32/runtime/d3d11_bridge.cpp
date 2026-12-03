@@ -11,6 +11,8 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dlfcn.h>
+#include <sched.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
@@ -120,6 +122,30 @@ void slow_check(Wrap *w, const ComMethod *m, double t0) {
     if (ms >= slow_ms()) rt_log("[d3d11] slow: %s::%s %.1f ms", w->base.cls->name, m->name, ms);
 }
 
+// The CPU's own frame limit, behind the driver's present pacing (load_backend): Present waits for its turn on a fixed
+// schedule of RT_TARGET_FPS (default 60, 0: off) frames a second, so the cap holds even when the driver presents
+// sooner than it was asked to. A frame that is more than one interval late starts the schedule again rather than
+// letting the next frames run to catch up. RT_FRAME_LIMIT=0 turns only this limit off.
+void pace_frame() {
+    static double interval = -1, next;
+    if (interval < 0) {
+        const char *t = getenv("RT_TARGET_FPS"), *l = getenv("RT_FRAME_LIMIT");
+        int target = t ? atoi(t) : 60;
+        interval = target > 0 && !(l && !strcmp(l, "0")) ? 1.0 / target : 0;
+        if (interval) rt_log("[d3d11] frame limit: %d fps on the CPU", target);
+    }
+    if (!interval) return;
+    double t = now();
+    if (!next || t > next + interval) next = t;
+    while (t < next) {
+        double d = next - t;
+        if (d > 0.0015) { struct timespec ts = {0, (long)((d - 0.001) * 1e9)}; nanosleep(&ts, nullptr); }
+        else sched_yield();   // the last millisecond: a sleep can overshoot it
+        t = now();
+    }
+    next += interval;
+}
+
 void windows_validate();
 uint64_t g_draws;   // draw calls since the last FPS line
 uint64_t g_creates, g_shaders;   // objects / shaders created since the last FPS line
@@ -220,7 +246,7 @@ uint32_t forward(CPU *c, ComObj *self, const ComMethod *m) {
         default: rt_fatal("d3d11 bridge: bad signature %s", m->sig);
         }
     }
-    if (w->cls == K_IDXGISwapChain && m->vidx == 8) { count_frame(); windows_validate(); }   // IDXGISwapChain::Present
+    if (w->cls == K_IDXGISwapChain && m->vidx == 8) { pace_frame(); count_frame(); windows_validate(); }   // IDXGISwapChain::Present
     else if (w->cls == K_ID3D11DeviceContext && ((m->vidx >= 12 && m->vidx <= 13) || (m->vidx >= 20 && m->vidx <= 21))) g_draws++;
     else if (w->cls == K_ID3D11Device && m->name[0] == 'C' && m->name[1] == 'r') { g_creates++; if (strstr(m->name, "Shader")) g_shaders++; }
     double t0 = slow_ms() ? now() : 0;
