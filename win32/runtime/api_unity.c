@@ -317,14 +317,11 @@ SHIM(user32_GetAncestor, 2) { return ARG(0); }
 STUB(user32_GetCaretBlinkTime, 0, 530)
 STUB(user32_GetClipboardData, 1, 0) STUB(user32_IsClipboardFormatAvailable, 1, 0) STUB(user32_OpenClipboard, 1, 0)
 STUB(user32_GetDC, 1, 0x7000) STUB(user32_ReleaseDC, 2, 1)
-STUB(user32_GetFocus, 0, 0) STUB(user32_SetFocus, 1, 0)
-STUB(user32_GetKeyState, 1, 0)
 STUB(user32_GetMessageA, 4, 0)
 STUB(user32_GetMessageExtraInfo, 0, 0)
 STUB(user32_GetParent, 1, 0)
-STUB(user32_GetRawInputData, 5, 0xFFFFFFFFu) STUB(user32_GetRawInputDeviceInfoW, 4, 0xFFFFFFFFu)
+STUB(user32_GetRawInputDeviceInfoW, 4, 0xFFFFFFFFu)
 SHIM(user32_GetRawInputDeviceList, 3) { if (ARG(1)) wr32(ARG(1), 0); return 0; }
-STUB(user32_RegisterRawInputDevices, 3, 1)
 STUB(user32_GetWindowLongA, 2, 0) STUB(user32_GetWindowLongW, 2, 0) STUB(user32_SetWindowLongW, 3, 0)
 SHIM(user32_GetWindowPlacement, 2) { wr32(ARG(1) + 8, 1); return 1; }   // showCmd SW_SHOWNORMAL
 STUB(user32_IsWindowVisible, 1, 1)

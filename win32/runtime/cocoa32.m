@@ -8,6 +8,8 @@
 #include "rt32.h"
 
 void rt_post_message(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
+void rt_raw_key(uint32_t hwnd, uint8_t vk, uint8_t dik, int down);
+void rt_raw_mouse(uint32_t hwnd, int dx, int dy, uint16_t buttons, int16_t wheel);
 uint8_t rt_keys[256];                 // VK -> down
 int rt_mouse_x, rt_mouse_y;
 static id<MTLDevice> device;
@@ -83,7 +85,11 @@ int rt_mouse_dx, rt_mouse_dy, rt_mouse_dz;
     if (!vk) return;
     int repeat = down && rt_keys[vk];
     rt_keys[vk] = (uint8_t)down;
-    uint32_t lp = 1u | ((uint32_t)e.keyCode << 16) | (repeat ? 1u << 30 : 0) | (down ? 0 : 3u << 30);
+    if (dik) rt_raw_key(self.hwnd, vk, dik, down);   // WM_INPUT comes before WM_KEYDOWN, as on Windows
+    // lParam: repeat count 1, the PC scan code in bits 16-23 (DirectInput's code is the scan code; 0x80 = extended,
+    // bit 24), previous state (30) and transition (31)
+    uint32_t sc = dik ? (uint32_t)(dik & 0x7F) : 0, ext = (dik & 0x80) ? 1u << 24 : 0;
+    uint32_t lp = 1u | (sc << 16) | ext | (repeat ? 1u << 30 : 0) | (down ? 0 : 3u << 30);
     rt_post_message(self.hwnd, down ? 0x0100 : 0x0101, vk, lp);   // WM_KEYDOWN / WM_KEYUP
 }
 - (void)keyDown:(NSEvent *)e { [self key:e down:1]; }
@@ -101,13 +107,23 @@ int rt_mouse_dx, rt_mouse_dy, rt_mouse_dz;
     // client coordinates in the game's back-buffer pixels
     rt_mouse_x = (int)(p.x / s.width * l.drawableSize.width);
     rt_mouse_y = (int)((s.height - p.y) / s.height * l.drawableSize.height);
+    // raw button changes (RI_MOUSE_LEFT_BUTTON_DOWN 1, _UP 2, RIGHT 4/8, MIDDLE 0x10/0x20)
+    uint16_t rb = msg == 0x0201 ? 1 : msg == 0x0202 ? 2 : msg == 0x0204 ? 4 : msg == 0x0205 ? 8 : msg == 0x0207 ? 0x10 : msg == 0x0208 ? 0x20 : 0;
+    if (rb) rt_raw_mouse(self.hwnd, 0, 0, rb, 0);
     // Windows sends WM_SETCURSOR (HTCLIENT, the mouse message) first: games hide the cursor there with SetCursor(NULL)
     rt_post_message(self.hwnd, 0x0020, self.hwnd, 1u | (msg << 16));
     rt_post_message(self.hwnd, msg, 0, (uint32_t)(rt_mouse_x & 0xFFFF) | ((uint32_t)rt_mouse_y << 16));
 }
-- (void)mouseMoved:(NSEvent *)e { __atomic_add_fetch(&rt_mouse_dx, (int)e.deltaX, __ATOMIC_RELAXED); __atomic_add_fetch(&rt_mouse_dy, (int)e.deltaY, __ATOMIC_RELAXED); [self mouse:e msg:0x0200]; }
+- (void)mouseMoved:(NSEvent *)e {
+    __atomic_add_fetch(&rt_mouse_dx, (int)e.deltaX, __ATOMIC_RELAXED); __atomic_add_fetch(&rt_mouse_dy, (int)e.deltaY, __ATOMIC_RELAXED);
+    rt_raw_mouse(self.hwnd, (int)e.deltaX, (int)e.deltaY, 0, 0);
+    [self mouse:e msg:0x0200];
+}
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
-- (void)scrollWheel:(NSEvent *)e { __atomic_add_fetch(&rt_mouse_dz, (int)(e.scrollingDeltaY * 40), __ATOMIC_RELAXED); }
+- (void)scrollWheel:(NSEvent *)e {
+    __atomic_add_fetch(&rt_mouse_dz, (int)(e.scrollingDeltaY * 40), __ATOMIC_RELAXED);
+    if (e.scrollingDeltaY) rt_raw_mouse(self.hwnd, 0, 0, 0x400, (int16_t)(e.scrollingDeltaY * 40));   // RI_MOUSE_WHEEL
+}
 - (void)mouseDown:(NSEvent *)e { rt_keys[1] = 1; [self mouse:e msg:0x0201]; }
 - (void)mouseUp:(NSEvent *)e { rt_keys[1] = 0; [self mouse:e msg:0x0202]; }
 - (void)rightMouseDown:(NSEvent *)e { rt_keys[2] = 1; [self mouse:e msg:0x0204]; }
@@ -127,11 +143,16 @@ static void cursor_apply(void) {   // main thread: hidden while the game hides i
 - (BOOL)windowShouldClose:(NSWindow *)w { rt_post_message(self.hwnd, 0x0010, 0, 0); return NO; }   // WM_CLOSE
 - (void)windowDidBecomeKey:(NSNotification *)n {
     cursor_apply();
+    rt_post_message(self.hwnd, 0x001C, 1, 0);   // WM_ACTIVATEAPP
     rt_post_message(self.hwnd, 0x0006, 1, 0);   // WM_ACTIVATE
+    rt_post_message(self.hwnd, 0x0007, 0, 0);   // WM_SETFOCUS: Unity takes keyboard input only while it has the focus
 }
 - (void)windowDidResignKey:(NSNotification *)n {
     if (cursor_hidden) { [NSCursor unhide]; cursor_hidden = 0; }   // the cursor comes back over other apps
-    memset(rt_keys, 0, sizeof rt_keys); rt_post_message(self.hwnd, 0x0006, 0, 0);
+    memset(rt_keys, 0, sizeof rt_keys);
+    rt_post_message(self.hwnd, 0x0008, 0, 0);   // WM_KILLFOCUS
+    rt_post_message(self.hwnd, 0x0006, 0, 0);   // WM_ACTIVATE (inactive)
+    rt_post_message(self.hwnd, 0x001C, 0, 0);   // WM_ACTIVATEAPP
 }
 @end
 

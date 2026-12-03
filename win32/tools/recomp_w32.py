@@ -835,6 +835,10 @@ class FuncGen:
             if m == "movmskps": e(self.wr(d, "(%s.u[0] >> 31) | ((%s.u[1] >> 31) << 1) | ((%s.u[2] >> 31) << 2) | ((%s.u[3] >> 31) << 3)" % (X_, X_, X_, X_), 4))
             else: e(self.wr(d, "(uint32_t)((%s.q[0] >> 63) | ((%s.q[1] >> 63) << 1))" % (X_, X_), 4))
             return True
+        if m == "maskmovdqu":   # the bytes of xmm1 whose mask byte (xmm2) has its top bit set, to [edi]
+            X_, K_ = self.xmm(ops[0]), self.xmm(ops[1])
+            e("{ XMM v = %s, k = %s; for (int q = 0; q < 16; q++) if (k.b[q] & 0x80) wr8(C.edi + q, v.b[q]); }" % (X_, K_))
+            return True
         if m == "pmovmskb" and self.isx(ops[1]):
             d, s = ops; X_ = self.xmm(s)
             e("{ uint32_t r = 0; for (int k = 0; k < 16; k++) r |= (uint32_t)(%s.b[k] >> 7) << k; %s }" % (X_, self.wr(d, "r", 4))); return True

@@ -1,0 +1,45 @@
+diff --git a/src/d3d11/meson.build b/src/d3d11/meson.build
+index af2b7b27..0c3b0966 100644
+--- a/src/d3d11/meson.build
++++ b/src/d3d11/meson.build
+@@ -73,10 +73,12 @@ d3d11_link_depends = []
+ 
+ if platform == 'windows'
+   d3d11_dxgi_deps = [ lib_gdi32, lib_dxgi ]
+-else
++elif platform != 'darwin'   # ld64 has no --version-script
+   d3d11_ld_args      += [ '-Wl,--version-script', join_paths(meson.current_source_dir(), 'd3d11.sym') ]
+   d3d11_link_depends += files('d3d11.sym')
+   d3d11_dxgi_deps = [ dxgi_dep ]
++else
++  d3d11_dxgi_deps = [ dxgi_dep ]
+ endif
+ 
+ d3d11_dll = shared_library(dxvk_name_prefix+'d3d11', dxgi_common_src + d3d11_src + d3d10_src,
+diff --git a/src/dxgi/meson.build b/src/dxgi/meson.build
+index a9ed5e7d..ca383831 100644
+--- a/src/dxgi/meson.build
++++ b/src/dxgi/meson.build
+@@ -19,7 +19,7 @@ dxgi_extra_dep    = []
+ 
+ if platform == 'windows'
+   dxgi_extra_dep    += [ cpp.find_library('version') ]
+-else
++elif platform != 'darwin'   # ld64 has no --version-script
+   dxgi_ld_args      += [ '-Wl,--version-script', join_paths(meson.current_source_dir(), 'dxgi.sym') ]
+   dxgi_link_depends += files('dxgi.sym')
+ endif
+diff --git a/src/dxvk/dxvk_bind_mask.h b/src/dxvk/dxvk_bind_mask.h
+index e85fa075..7548f420 100644
+--- a/src/dxvk/dxvk_bind_mask.h
++++ b/src/dxvk/dxvk_bind_mask.h
+@@ -144,7 +144,8 @@ namespace dxvk {
+       if (!mask)
+         return -1;
+       
+-      return BitCount * intId + bit::tzcnt(mask);
++      // uintptr_t is unsigned long on macOS, neither of tzcnt's overloads
++      return BitCount * intId + bit::tzcnt(std::conditional_t<(sizeof(MaskType) > 4), uint64_t, uint32_t>(mask));
+     }
+ 
+     bool operator == (const DxvkBindingSet& other) const {

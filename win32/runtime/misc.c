@@ -72,7 +72,7 @@ int gamepad_rumble(int user, uint16_t left, uint16_t right);
 // scripted runs (RT_AUTOKEYS pad keys, cocoa32.m): a controller in slot 0 whose buttons are rt_auto_pad, merged with a
 // real one if connected
 volatile uint16_t rt_auto_pad; int rt_auto_pad_on;
-SHIM(xinput1_4_ord2, 2) {   // XInputGetState(user, XINPUT_STATE *)
+static uint32_t xi_get_state(CPU *c) {   // XInputGetState(user, XINPUT_STATE *)
     uint8_t st[16];
     int real = gamepad_state((int)ARG(0), st, 0);
     if (ARG(0) == 0 && rt_auto_pad_on) {
@@ -87,11 +87,11 @@ SHIM(xinput1_4_ord2, 2) {   // XInputGetState(user, XINPUT_STATE *)
     if (ARG(1)) memcpy(G2H(ARG(1)), st, 16);
     return 0;
 }
-SHIM(xinput1_4_ord3, 2) {   // XInputSetState(user, XINPUT_VIBRATION * {left, right})
+static uint32_t xi_set_state(CPU *c) {   // XInputSetState(user, XINPUT_VIBRATION * {left, right})
     uint32_t v = ARG(1);
     return gamepad_rumble((int)ARG(0), v ? rd16(v) : 0, v ? rd16(v + 2) : 0) ? 0 : 1167;
 }
-SHIM(xinput1_4_ord4, 3) {   // XInputGetCapabilities(user, flags, XINPUT_CAPABILITIES *): a full standard gamepad
+static uint32_t xi_get_caps(CPU *c) {   // XInputGetCapabilities(user, flags, XINPUT_CAPABILITIES *): a full standard gamepad
     if (!gamepad_connected((int)ARG(0)) && !(ARG(0) == 0 && rt_auto_pad_on)) return 1167;
     uint32_t p = ARG(2);
     if (p) {
@@ -104,6 +104,17 @@ SHIM(xinput1_4_ord4, 3) {   // XInputGetCapabilities(user, flags, XINPUT_CAPABIL
     return 0;
 }
 SHIM(xinput1_4_ord5, 1) { return 0; }      // XInputEnable
+// XInput 1.4 by ordinal; 1.3 and 9.1.0 by name (P/Invoke wrappers such as J2i.Net.XInputWrapper use xinput9_1_0.dll)
+SHIM(xinput1_4_ord2, 2) { return xi_get_state(c); }
+SHIM(xinput1_4_ord3, 2) { return xi_set_state(c); }
+SHIM(xinput1_4_ord4, 3) { return xi_get_caps(c); }
+SHIM(xinput1_3_XInputGetState, 2) { return xi_get_state(c); }
+SHIM(xinput1_3_XInputSetState, 2) { return xi_set_state(c); }
+SHIM(xinput1_3_XInputGetCapabilities, 3) { return xi_get_caps(c); }
+SHIM(xinput1_3_XInputEnable, 1) { return 0; }
+SHIM(xinput9_1_0_XInputGetState, 2) { return xi_get_state(c); }
+SHIM(xinput9_1_0_XInputSetState, 2) { return xi_set_state(c); }
+SHIM(xinput9_1_0_XInputGetCapabilities, 3) { return xi_get_caps(c); }
 // gamepad.m's hooks: the game window gets WM_DEVICECHANGE on connects/disconnects
 uint64_t rt_last_surface_hwnd;
 void win_from_cocoa(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp) {

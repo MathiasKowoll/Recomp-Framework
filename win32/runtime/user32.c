@@ -184,6 +184,69 @@ SHIM(user32_ClipCursor, 1) { return 1; }
 SHIM(user32_GetCursorPos, 1) { wr32(ARG(0), (uint32_t)rt_mouse_x); wr32(ARG(0) + 4, (uint32_t)rt_mouse_y); return 1; }
 SHIM(user32_ScreenToClient, 2) { return 1; }
 SHIM(user32_ClientToScreen, 2) { return 1; }
+// ---- Raw Input (WM_INPUT): Unity 5 reads the keyboard and mouse this way ----
+// RegisterRawInputDevices turns it on per device class; the Cocoa view's key and mouse events (cocoa32.m) then post
+// WM_INPUT before their WM_KEY*/WM_MOUSE* message, and GetRawInputData reads the record back by its handle.
+static int raw_kbd, raw_mouse;
+static uint32_t raw_kbd_hwnd, raw_mouse_hwnd;
+#define RAW_RING 512
+static struct { uint32_t type; uint8_t data[24]; } raw_ring[RAW_RING];
+static uint32_t raw_next;
+#define HRAW(i) (0x52000000u | (uint32_t)(i))
+SHIM(user32_RegisterRawInputDevices, 3) {   // (const RAWINPUTDEVICE *, UINT n, UINT cbSize): {USHORT page, usage; DWORD flags; HWND target}
+    for (uint32_t k = 0; k < ARG(1); k++) {
+        uint32_t d = ARG(0) + 12 * k;
+        uint16_t page = rd16(d), usage = rd16(d + 2);
+        uint32_t flags = rd32(d + 4), target = rd32(d + 8);
+        int on = !(flags & 1);   // RIDEV_REMOVE
+        if (page == 1 && usage == 6) { raw_kbd = on; raw_kbd_hwnd = target; }
+        if (page == 1 && usage == 2) { raw_mouse = on; raw_mouse_hwnd = target; }
+        rt_log("[user32] raw input %s for usage %u/%u (flags 0x%x, hwnd 0x%x)", on ? "on" : "off", page, usage, flags, target);
+    }
+    return 1;
+}
+static void raw_post(uint32_t hwnd, uint32_t type, const void *data, int n) {
+    uint32_t i = __atomic_fetch_add(&raw_next, 1, __ATOMIC_RELAXED) % RAW_RING;
+    raw_ring[i].type = type;
+    memcpy(raw_ring[i].data, data, (size_t)n);
+    rt_post_message(hwnd, 0x00FF, 0, HRAW(i));   // WM_INPUT, RIM_INPUT
+}
+// a key: scan code as DirectInput's (0x80 = extended, E0 prefix)
+void rt_raw_key(uint32_t hwnd, uint8_t vk, uint8_t dik, int down) {
+    if (!raw_kbd) return;
+    uint8_t k[16] = {0};   // RAWKEYBOARD {USHORT MakeCode, Flags, Reserved, VKey; UINT Message; ULONG ExtraInformation}
+    uint16_t make = dik & 0x7F, flags = (down ? 0 : 1) | ((dik & 0x80) ? 2 : 0), v = vk;
+    uint32_t msg = down ? 0x0100 : 0x0101;
+    memcpy(k, &make, 2); memcpy(k + 2, &flags, 2); memcpy(k + 6, &v, 2); memcpy(k + 8, &msg, 4);
+    raw_post(raw_kbd_hwnd ? raw_kbd_hwnd : hwnd, 1, k, 16);
+}
+// relative mouse motion and button changes (RI_MOUSE_* flags; wheel: 0x400 with the delta)
+void rt_raw_mouse(uint32_t hwnd, int dx, int dy, uint16_t buttons, int16_t wheel) {
+    if (!raw_mouse) return;
+    uint8_t m[24] = {0};   // RAWMOUSE {USHORT usFlags; USHORT pad; USHORT usButtonFlags, usButtonData; ULONG raw; LONG x, y; ULONG extra}
+    uint16_t bd = (uint16_t)wheel;
+    memcpy(m + 4, &buttons, 2); memcpy(m + 6, &bd, 2); memcpy(m + 12, &dx, 4); memcpy(m + 16, &dy, 4);
+    raw_post(raw_mouse_hwnd ? raw_mouse_hwnd : hwnd, 0, m, 24);
+}
+SHIM(user32_GetRawInputData, 5) {   // (HRAWINPUT, UINT command, void *data, UINT *size, UINT header size)
+    uint32_t h = ARG(0), cmd = ARG(1), data = ARG(2), psize = ARG(3);
+    if ((h & 0xFF000000u) != 0x52000000u || !psize) return 0xFFFFFFFFu;
+    uint32_t i = h & 0xFFFFFF;
+    if (i >= RAW_RING) return 0xFFFFFFFFu;
+    uint32_t type = raw_ring[i].type, body = type == 1 ? 16 : 24;
+    uint32_t total = cmd == 0x10000005u ? 16 : 16 + body;   // RID_HEADER : RID_INPUT
+    if (!data) { wr32(psize, total); return 0; }
+    if (rd32(psize) < total) { wr32(psize, total); return 0xFFFFFFFFu; }
+    // RAWINPUTHEADER {DWORD dwType, dwSize; HANDLE hDevice; WPARAM wParam}
+    wr32(data, type); wr32(data + 4, 16 + body); wr32(data + 8, type == 1 ? 0x4B000001u : 0x4D000001u); wr32(data + 12, 0);
+    if (total > 16) memcpy(G2H(data + 16), raw_ring[i].data, body);
+    return total;
+}
+// GetKeyState: the high bit while down; toggles (low bit) for Caps/Num/Scroll Lock aren't tracked
+SHIM(user32_GetKeyState, 1) { return rt_keys[ARG(0) & 0xFF] ? 0xFF80u : 0; }
+// the game window has the keyboard focus whenever it is in front
+SHIM(user32_GetFocus, 0) { for (int i = 1; i < 64; i++) if (wnds[i].used) return HWND_OF(i); return 0; }
+SHIM(user32_SetFocus, 1) { for (int i = 1; i < 64; i++) if (wnds[i].used) return HWND_OF(i); return 0; }
 SHIM(user32_GetAsyncKeyState, 1) { return rt_keys[ARG(0) & 0xFF] ? 0x8000u : 0; }
 SHIM(user32_RegisterHotKey, 4) { return 1; }
 SHIM(user32_UnregisterHotKey, 2) { return 1; }

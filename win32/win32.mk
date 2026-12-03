@@ -75,6 +75,12 @@ W32_RT_CPP ?=
 D3D9_LIB    =
 CFLAGS     += -DRT_NO_D3D9_BRIDGE
 endif
+# the Direct3D 11 backend: dxvk runs the game's d3d11/dxgi calls on DXVK native + KosmicKrisp through the d3d11 bridge
+D3D11_BACKEND ?= none
+ifeq ($(D3D11_BACKEND),dxvk)
+W32_RT_CPP += d3d11_bridge.cpp
+D3D11_LIB   = $(DXVK11_LIBS)
+endif
 include $(W32)/dxvk.mk
 include $(W32)/ffmpeg.mk
 include $(W32)/sm3msl.mk
@@ -112,6 +118,7 @@ $(BUILD)/w32/%.o: $(W32)/runtime/%.m $(W32_HDR)
 $(BUILD)/w32/%.o: $(W32)/runtime/%.cpp $(W32_HDR)
 	@mkdir -p $(dir $@)
 	clang++ -std=c++17 -O1 -g $(ARCH) -mmacosx-version-min=$(MACOS_MIN) $(WARN) $(W32_INC) $(DXVK_INC) -c $< -o $@
+$(BUILD)/w32/d3d11_bridge.o: $(W32)/runtime/d3d11_methods.inc
 $(BUILD)/game/%.o: %.c $(W32_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -122,7 +129,7 @@ FRAMEWORKS ?= -framework CoreFoundation -framework AppKit -framework QuartzCore 
 .SECONDEXPANSION:
 $(BUILD)/$(APP_NAME): $(BUILD)/libgame.a $(RT_OBJ) $(GAME_OBJ) $(SM3MSL_RT) $$(W32_MODULE_LIBS)
 	$(CC) $(ARCH) -Wl,-export_dynamic $(RT_OBJ) $(GAME_OBJ) $(BUILD)/libgame.a $(W32_MODULE_LIBS) $(SM3MSL_RT) $(FFMPEG_LIBS) $(FRAMEWORKS) -lc++ -o $@
-boot: $(BUILD)/$(APP_NAME) $(D3D9_LIB)
+boot: $(BUILD)/$(APP_NAME) $(D3D9_LIB) $(D3D11_LIB)
 runtime: $(RT_OBJ) $(GAME_OBJ)
 
 # ---- macOS app (framework/tools/make_app.py): binary, the game image, the d3d9 backend, KosmicKrisp, icon ----
