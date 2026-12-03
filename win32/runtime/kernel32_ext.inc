@@ -240,6 +240,9 @@ SHIM(kernel32_GetEnvironmentVariableW, 3) {
     pthread_mutex_lock(&env_mu); env_init();
     const char *v = env_find(name, NULL); char tmp[4096]; if (v) snprintf(tmp, sizeof tmp, "%s", v);
     pthread_mutex_unlock(&env_mu);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("RT_ENV_TRACE") != NULL;   // RT_ENV_TRACE=1: the variables the guest asks for
+    if (trace) rt_log("[k32] GetEnvironmentVariableW(%s) -> %s", name, v ? tmp : "(not set)");
     if (!v) { LAST_ERROR = 203; return 0; }
     return put_w(ARG(1), ARG(2), tmp);
 }
