@@ -27,11 +27,14 @@ WARN       = -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-label
 W32_INC    = -I$(W32)/runtime
 CFLAGS    ?= -O1 -g $(ARCH) -mmacosx-version-min=$(MACOS_MIN) $(WARN) $(W32_INC)
 GEN_CFLAGS ?= -O2 -g $(ARCH) -mmacosx-version-min=$(MACOS_MIN) $(WARN) -Wno-tautological-constant-out-of-range-compare $(W32_INC)
-# A translated function can be long enough that clang's optimiser spends an hour on it alone (one of 45,000 lines:
-# about 70 minutes at -O2, more than 6 at -O1, 8 seconds at -O0). With GEN_HUGE_LINES set, a generated file holding a
-# function longer than that many lines is compiled with GEN_HUGE_OPT as well (the last -O wins). Off by default.
-GEN_HUGE_OPT ?= -O0
-GEN_OPT = $(if $(GEN_HUGE_LINES),$$(awk -v n=$(GEN_HUGE_LINES) '/^void F_[0-9a-f]+\(CPU \*c\) \{/ {l = 0; in_f = 1} in_f && ++l > n {print "$(GEN_HUGE_OPT)"; exit}' $<))
+# Some translated functions keep clang's optimiser busy for very long: in Ori DE, a 45,000-line one took about 70
+# minutes at -O2 (8 seconds at -O0), and a 15,000-line one more than 9 minutes (52 seconds at -O1), while a
+# 27,000-line one compiles in 30 seconds. Length does not tell them apart, so a project names them:
+# GEN_FUNC_OPT = F_<address>=<flags> ..., and the generated file holding such a function is compiled with those
+# flags as well (the last -O wins).
+# (the awk program is a variable of its own: its commas would split the $(if))
+GEN_OPT_AWK = BEGIN {n = split(list, a, " "); for (i = 1; i <= n; i++) {split(a[i], kv, "="); m[kv[1]] = kv[2]}} /^void F_[0-9a-f]+\(CPU \*c\) \{/ {f = substr($$2, 1, index($$2, "(") - 1); if (f in m) {print m[f]; exit}}
+GEN_OPT = $(if $(GEN_FUNC_OPT),$$(awk -v list='$(GEN_FUNC_OPT)' '$(GEN_OPT_AWK)' $<))
 
 TRANSLATE = $(PYTHON) $(W32)/tools/recomp_w32.py
 TRANSLATE_OPTS = $(if $(NATIVE),--native $(NATIVE)) $(if $(PATCHES),--patches $(PATCHES))
