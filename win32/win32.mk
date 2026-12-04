@@ -27,6 +27,11 @@ WARN       = -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-label
 W32_INC    = -I$(W32)/runtime
 CFLAGS    ?= -O1 -g $(ARCH) -mmacosx-version-min=$(MACOS_MIN) $(WARN) $(W32_INC)
 GEN_CFLAGS ?= -O2 -g $(ARCH) -mmacosx-version-min=$(MACOS_MIN) $(WARN) -Wno-tautological-constant-out-of-range-compare $(W32_INC)
+# A translated function can be long enough that clang's optimiser spends an hour on it alone (one of 45,000 lines:
+# about 70 minutes at -O2, more than 6 at -O1, 8 seconds at -O0). With GEN_HUGE_LINES set, a generated file holding a
+# function longer than that many lines is compiled with GEN_HUGE_OPT as well (the last -O wins). Off by default.
+GEN_HUGE_OPT ?= -O0
+GEN_OPT = $(if $(GEN_HUGE_LINES),$$(awk -v n=$(GEN_HUGE_LINES) '/^void F_[0-9a-f]+\(CPU \*c\) \{/ {l = 0; in_f = 1} in_f && ++l > n {print "$(GEN_HUGE_OPT)"; exit}' $<))
 
 TRANSLATE = $(PYTHON) $(W32)/tools/recomp_w32.py
 TRANSLATE_OPTS = $(if $(NATIVE),--native $(NATIVE)) $(if $(PATCHES),--patches $(PATCHES))
@@ -39,7 +44,7 @@ GEN_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(GEN_SRC))
 W32_HDR = $(wildcard $(W32)/runtime/*.h $(W32)/runtime/*.inc)
 $(BUILD)/$(GEN_DIR)/%.o: $(GEN_DIR)/%.c $(W32)/runtime/cpu32.h $(W32)/runtime/tables32.h
 	@mkdir -p $(dir $@)
-	$(CC) $(GEN_CFLAGS) -c $< -o $@
+	$(CC) $(GEN_CFLAGS) $(GEN_OPT) -c $< -o $@
 $(BUILD)/libgame.a: $(GEN_OBJ)
 	rm -f $@; ar rcs $@ $^
 
@@ -56,7 +61,7 @@ gen-$(1):
 .PHONY: gen-$(1)
 $(MODBUILD)/$(3)/%.o: $(3)/%.c $$(W32)/runtime/cpu32.h $$(W32)/runtime/tables32.h
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(GEN_CFLAGS) -c $$< -o $$@
+	$$(CC) $$(GEN_CFLAGS) $$(GEN_OPT) -c $$< -o $$@
 $(MODBUILD)/lib$(1).a: $$(patsubst %.c,$$(MODBUILD)/%.o,$$(sort $$(wildcard $(3)/code_*.c)) $(3)/tables.c)
 	rm -f $$@; ar rcs $$@ $$^
 W32_MODULE_LIBS += $(MODBUILD)/lib$(1).a
