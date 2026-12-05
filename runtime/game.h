@@ -31,6 +31,13 @@ typedef struct {
     // When the Steam layer runs offline (no Steam client, or <PREFIX>_STEAM_OFFLINE):
     int steam_offline_logged_off;  // ISteamUser::BLoggedOn reports false, as Steam in offline mode does; 0: true, so the
                                    // game tries its online sign-in and waits for the ticket requests to fail
+    int raw_mouse_hid;             // Raw Input mouse motion is the mouse's own counts (IOHID: DPI, no acceleration), as on
+                                   // Windows, instead of AppKit's accelerated cursor deltas (hidmouse.m)
+    int virtual_cursor;            // while the game hides the cursor (ShowCursor count < 0) and the app is active, the
+                                   // cursor is virtual, as Wine's Mac driver does it: the Mac cursor stays put (mouse
+                                   // and cursor disassociated), mouse motion moves a position kept here (clamped to
+                                   // ClipCursor), and GetCursorPos / SetCursorPos read and set it. For games that
+                                   // re-center the cursor every frame (id Tech 7): warping the real one stutters.
     int offline_no_http;           // WinHttpCheckPlatform reports WinHTTP unavailable, so the game makes no web
                                    // requests (telemetry, online config). Needs the check to come after SteamAPI_Init,
                                    // unless offline is forced by <PREFIX>_STEAM_OFFLINE.
