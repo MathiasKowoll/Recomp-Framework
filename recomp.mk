@@ -80,7 +80,14 @@ $(BUILD)/libgame.a: $(GEN_OBJ)
 # ---- runtime ----
 FW_RT_C = rt.c teb.c kernel32.c handles.c files.c vulkan.c display.c window.c bcrypt.c input.c xaudio2.c pdh.c \
           system.c dinput.c sockets.c wasapi.c fiber.c user32.c steam.c native.c spvfix.c setjmp.c xreverb.c \
-          ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c iocp.c rawinput.c apiset.c
+          ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c iocp.c rawinput.c apiset.c crypt32.c
+# OpenSSL (static, Homebrew's openssl@3) for crypt32.c's certificates and Schannel's DTLS; without it they report
+# "not supported"
+OPENSSL ?= $(firstword $(wildcard /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3))
+ifneq ($(wildcard $(OPENSSL)/lib/libcrypto.a),)
+OPENSSL_CFLAGS = -DRT_OPENSSL -I$(OPENSSL)/include
+OPENSSL_LIBS   = $(OPENSSL)/lib/libssl.a $(OPENSSL)/lib/libcrypto.a
+endif
 FW_RT_M = cocoa.m winhttp.m gamepad.m gpucapture.m opengl.m hidmouse.m
 RT_OBJ  = $(patsubst %.c,$(BUILD)/fw/%.o,$(FW_RT_C)) $(patsubst %.m,$(BUILD)/fw/%.o,$(FW_RT_M))
 GAME_OBJ = $(patsubst %.c,$(BUILD)/game/%.o,$(GAME_SRC))
@@ -89,6 +96,7 @@ FW_HDR  = $(wildcard $(FW)/runtime/*.h)
 $(BUILD)/fw/%.o: $(FW)/runtime/%.c $(FW_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/fw/crypt32.o $(BUILD)/fw/schannel.o: CFLAGS += $(OPENSSL_CFLAGS)
 $(BUILD)/fw/%.o: $(FW)/runtime/%.m $(FW_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
@@ -105,7 +113,7 @@ LDFLAGS ?= $(ARCH) -Wl,-export_dynamic -Wl,-segaddr,__GUEST,0x140000000 -Wl,-seg
 
 $(BUILD)/boot: $(BUILD)/libgame.a $(EXTRA_LIBS) $(EXTRA_LIBS_FORCE) $(RT_OBJ) $(GAME_OBJ) $(BUILD)/fw/boot.o $(FW)/runtime/boot-Info.plist
 	$(CC) $(LDFLAGS) $(PGO_LDFLAGS) -Wl,-sectcreate,__TEXT,__info_plist,$(FW)/runtime/boot-Info.plist $(BUILD)/fw/boot.o $(RT_OBJ) $(GAME_OBJ) \
-	    $(BUILD)/libgame.a $(EXTRA_LIBS) $(foreach l,$(EXTRA_LIBS_FORCE),-Wl,-force_load,$(l)) -o $@
+	    $(BUILD)/libgame.a $(EXTRA_LIBS) $(foreach l,$(EXTRA_LIBS_FORCE),-Wl,-force_load,$(l)) $(OPENSSL_LIBS) -o $@
 boot: $(BUILD)/boot
 # the runtime alone (no translated game): a quick compile check
 runtime: $(RT_OBJ) $(GAME_OBJ) $(BUILD)/fw/boot.o
