@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <strings.h>
+#include <CommonCrypto/CommonDigest.h>
 
 void win32_init(int argc, char **argv);
 
@@ -117,6 +118,27 @@ static void pgo_output(void) {
 }
 #endif
 
+// rt_game.exe_sha256: the image has to be the build the port was made from. 1 when it is (or nothing is declared).
+static int image_checked(const char *path) {
+    if (!rt_game.exe_sha256) return 1;
+    char hex[2 * CC_SHA256_DIGEST_LENGTH + 1] = "unreadable";
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        CC_SHA256_CTX x; CC_SHA256_Init(&x);
+        static unsigned char buf[1 << 20]; size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) CC_SHA256_Update(&x, buf, (CC_LONG)n);
+        fclose(f);
+        unsigned char d[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(d, &x);
+        for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    }
+    if (!strcasecmp(hex, rt_game.exe_sha256)) return 1;
+    rt_log("[boot] %s is not the supported build: SHA-256 %s, expected %s\n", path, hex, rt_game.exe_sha256);
+    char text[PATH_MAX + 512];
+    snprintf(text, sizeof text, "%s is not from the supported release of %s. Make sure the game is fully updated and its files are not modified (Steam: Properties > Installed Files > Verify integrity of game files).\n\n%s", rt_game.exe, rt_game.name, path);
+    cocoa_alert("Unsupported game files", text);
+    return 0;
+}
+
 // rt_game.image bundled in the app: <app>/Contents/MacOS/<binary> -> <app>/Contents/Resources/<image>
 static int bundled_image(const char *argv0, char *out, size_t n) {
     char self[PATH_MAX];
@@ -194,6 +216,7 @@ int main(int argc, char **argv) {
     }
     rt_log("[boot] game folder %s\n", dir);
     rt_log("[boot] image %s\n", exe);
+    if (!image_checked(exe) || !rt_steam_owned()) return 1;
     rt_load_image(exe);
     if (chdir(dir)) { perror(dir); return 1; }
     win32_init(gargc, gargv);

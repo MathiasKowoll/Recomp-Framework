@@ -47,6 +47,12 @@ typedef struct {
     int guest_cwd;                 // SetCurrentDirectory changes the directory relative paths are resolved against
                                    // (Unreal Engine: it moves to <game>\\Binaries\\Win64 and names its files
                                    // "../../../Game/Content/..."). 0: the current directory is always win_dir
+    const char *exe_sha256;        // lowercase hex SHA-256 of the image that is loaded (the game's exe, or the bundled
+                                   // image): any other file is refused with a message before the game starts.
+                                   // NULL: no check. Translated code only fits the build it was translated from.
+    int steam_require_ownership;   // the game only starts when the Steam client is running and its account has a
+                                   // licence for steam_app_id (ISteamApps::BIsSubscribedApp); else a message. 0: the
+                                   // game also runs without Steam, offline
 } RtGame;
 
 extern const RtGame rt_game;
@@ -68,3 +74,5 @@ int rt_steam_storage_delete(const char *name);
 // The Steam layer runs offline: forced by <PREFIX>_STEAM_OFFLINE, or SteamAPI_Init found no Steam client
 // (0 before SteamAPI_Init, unless forced).
 int rt_steam_offline(void);
+// steam_require_ownership: 1 when the game may start (or nothing is required); 0 after telling the user why not.
+int rt_steam_owned(void);

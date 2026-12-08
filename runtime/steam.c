@@ -120,8 +120,7 @@ static void *steam_accessor(void *h, const char *iface, int newest, int oldest) 
     }
     return NULL;
 }
-static int steam_connect(void) {
-    if (rt_game_env("STEAM_OFFLINE")) return 0;
+static int steam_link(void) {
     void *h = steam_lib();
     if (!h) { rt_log("[steam] libsteam_api.dylib not found: offline (set <PREFIX>_STEAM_API to its path)\n"); return 0; }
 #define SYM(field, name) S.field = dlsym(h, name); if (!S.field) { rt_log("[steam] %s missing in libsteam_api.dylib: offline\n", name); return 0; }
@@ -705,11 +704,35 @@ static void cloud_start(void) {
     pthread_t t; pthread_create(&t, NULL, cloud_thread, NULL); pthread_detach(t);
 }
 
+// The client is asked once: the ownership check (below) may come before the game's SteamAPI_Init.
+static int steam_connect(void) { static int up = -1; if (up < 0) up = steam_link(); return up; }
+
+// rt_game.steam_require_ownership: before the game starts, the Steam client has to be running, signed in to an
+// account with a licence for the game (bought, or borrowed through Family Sharing; Steam's own offline mode
+// counts, it keeps the licences). Otherwise a message, and 0: the game does not start. <PREFIX>_STEAM_OFFLINE does
+// not skip this: it only keeps the game itself away from Steam afterwards.
+int rt_steam_owned(void) {
+    if (!app_id || !rt_game.steam_require_ownership) return 1;
+    char text[512];
+    if (!steam_connect()) {
+        rt_log("[steam] ownership: no Steam client to ask: not starting\n");
+        snprintf(text, sizeof text, "%s needs Steam to check that you own the game. Start Steam, sign in to the account that owns %s, then start the game again.", rt_game.name, rt_game.name);
+        cocoa_alert("Steam is not running", text);
+        return 0;
+    }
+    int owned = S.BIsSubscribedApp(S.apps, app_id);
+    rt_log("[steam] ownership: app %u %s by Steam ID %llu\n", app_id, owned ? "owned" : "NOT owned", (unsigned long long)S.GetSteamID(S.user));
+    if (owned) return 1;
+    snprintf(text, sizeof text, "The Steam account that is signed in does not own %s. This port only runs with a copy of the game bought on Steam.", rt_game.name);
+    cocoa_alert("Game not owned", text);
+    return 0;
+}
+
 static int steam_init_done;
 int rt_steam_offline(void) { return app_id && (rt_game_env("STEAM_OFFLINE") || (steam_init_done && !S.online)); }
 void I_steam_api64_dll_SteamAPI_Init(CPU *c) {
     if (!app_id) { rt_log("[steam] SteamAPI_Init -> false (no Steam app ID in game.c: the game runs as if Steam were not installed)\n"); RET(0); return; }
-    S.online = steam_connect();
+    S.online = !rt_game_env("STEAM_OFFLINE") && steam_connect();
     steam_init_done = 1;
     if (S.online) steam_register_pending();
     if (S.online) cloud_start();
