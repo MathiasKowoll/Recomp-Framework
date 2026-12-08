@@ -253,7 +253,7 @@ A separate translator and runtime for i386 Mach-O executables. Games link agains
 | `RT_HTTP_TRACE`, `RT_QUERY_STATS`, `RT_YIELD_STATS`, `RT_VK_FORMATS`, `RT_LIST_MODES` | Subsystem traces |
 | `RT_GL_CHECK=1`, `RT_GL_SHADERS=dir`, `RT_GL_SCREENSHOT=n` with `RT_GL_SCREENSHOT_FILE` | OpenGL games: `glGetError` after every call (logged once per function and error), shader dumps, capture of frame *n* |
 | `RT_NET_TRACE=1`, `RT_AUDIO_TRACE=1` | Socket setup and first receives; XAudio2 voices, routing and output level |
-| `RT_HAPTICS=off` (or `engine`) | Controller rumble through CoreHaptics: `off` never touches it (pad input keeps working), `engine` creates the engine but no pattern player. With a controller connected, a live haptic client can send `gamecontrollerd` into a busy loop at ~190% CPU and the game degrades frame by frame; measure with `log stream --predicate 'process == "gamecontrollerd"'` or `ps` |
+| `RT_HAPTICS=off` | Controller rumble through CoreHaptics: `off` never touches it (pad input keeps working). With a controller connected, a live haptic client can send `gamecontrollerd` into a busy loop at ~190% CPU and the game degrades frame by frame; measure with `log stream --predicate 'process == "gamecontrollerd"'` or `ps` |
 | `tests/vs_probe.c` | Runs a captured vertex shader on the driver offline and reads back its outputs |
 
 ## Limitations

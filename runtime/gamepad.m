@@ -126,14 +126,10 @@ int gamepad_connected(int user) {
 // client can send gamecontrollerd into a busy loop at ~190% CPU on two threads, and the game loses more frames the
 // longer it runs (measured: 70 -> under 20 fps while the daemon climbed 100 -> 190%; frame time 5.3 -> 9.9 ms).
 // The engine alone measured harmless (~6%); it is the continuous pattern player below that the daemon churns on.
-//   off    - never touch CoreHaptics; pad input works, rumble does not
-//   engine - create the engine but no pattern player (A/B probe)
-//   full   - unchanged behaviour, the default
-static int haptics_mode(void) {
-    const char *m = getenv("RT_HAPTICS");
-    if (m && !strcmp(m, "off")) return 0;
-    if (m && !strcmp(m, "engine")) return 1;
-    return 2;
+// RT_HAPTICS=off never touches CoreHaptics: pad input works, rumble does not.
+static int haptics_off(void) {
+    const char *mode = getenv("RT_HAPTICS");
+    return mode && !strcmp(mode, "off");
 }
 static void rumble_locked(Pad *p, float level) {
     if (!p->gc.haptics) return;
@@ -144,7 +140,6 @@ static void rumble_locked(Pad *p, float level) {
         p->engine.autoShutdownEnabled = NO;
         NSError *e = nil;
         if (![p->engine startAndReturnError:&e]) { p->engine = nil; return; }
-        if (haptics_mode() == 1) return;
         CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
             parameters:@[ [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f] ]
             relativeTime:0 duration:3600];
@@ -167,12 +162,11 @@ static void rumble_locked(Pad *p, float level) {
 }
 int gamepad_rumble(int user, uint16_t left, uint16_t right) {
     pthread_once(&once, init);
-    if (haptics_mode() == 0) return 0;
     if (user < 0 || user > 3) return 0;
     pthread_mutex_lock(&pmu);
     Pad *p = &pads[user];
     int ok = p->gc.extendedGamepad != nil;
-    if (ok) {
+    if (ok && !haptics_off()) {   // off: the pad is still reported as connected, only the haptics are skipped
         float level = (float)(left > right ? left : right) / 65535.0f;
         @try { rumble_locked(p, level); } @catch (NSException *x) { }
     }
