@@ -2,7 +2,7 @@
 """Package the recompiled game as a macOS app bundle.
 
 usage: make_app.py BINARY GAME_EXE OUT.app [--name NAME] [--display-name NAME] [--bundle-id ID] [--category UTI]
-                   [--version V]
+                   [--version V] [--min-macos V]
                    [--resource FILE[=NAME]]... [--lib DYLIB]... [--icon IMAGE] [--no-vulkan]
   BINARY    the linked runtime + recompiled game (build/boot)
   GAME_EXE  the original Windows executable, used only for its icon
@@ -28,6 +28,7 @@ display_name = opt("--display-name", None)
 bundle_id = opt("--bundle-id", None)
 category = opt("--category", "public.app-category.games")
 version = opt("--version", "0.1")
+min_macos = opt("--min-macos", "26.0")   # LSMinimumSystemVersion: what the binary was built for (MACOS_MIN)
 resources = []
 while "--resource" in args:
     resources.append(opt("--resource", None))
@@ -93,7 +94,7 @@ with open(os.path.join(contents, "Info.plist"), "wb") as f:
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": "1",
-        "LSMinimumSystemVersion": "26.0",
+        "LSMinimumSystemVersion": min_macos,
         "LSApplicationCategoryType": category,
         "NSHighResolutionCapable": True,
         # online services of older games often use plain http://
