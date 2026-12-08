@@ -251,6 +251,38 @@ static void change_settings(uint64_t dm, int wide, uint32_t flags) {
     cocoa_set_virtual_screen(native ? 0 : (int)w, native ? 0 : (int)h);
     win_relayout();
 }
+// For a renderer that stands in for a swap chain: exclusive fullscreen at w x h is that display mode (a D3D swap
+// chain switches it without ChangeDisplaySettings); 0 x 0 is the desktop mode again.
+void display_set_mode(uint32_t w, uint32_t h) {
+    if (!disp_count()) return;
+    Disp *d = &disps[0];
+    if (!w || !h) { w = d->dw; h = d->dh; }
+    if (w == d->w && h == d->h) return;
+    d->w = w; d->h = h;
+    int native = w == d->nw && h == d->nh;
+    rt_log("[display] display mode %ux%u%s (swap chain)\n", w, h, native ? " (native)" : " (emulated: scaled to the screen)");
+    cocoa_set_virtual_screen(native ? 0 : (int)w, native ? 0 : (int)h);
+    win_relayout();
+}
+// The desktop itself at w x h (0 x 0: the screen's own size): for a game that runs borderless at the desktop's size
+// and renders at that size whatever resolution is chosen in it. The mode in use follows.
+void display_set_desktop(uint32_t w, uint32_t h) {
+    if (!disp_count()) return;
+    Disp *d = &disps[0];
+    if (!w || !h) { w = d->nw; h = d->nh; }
+    if (w == d->dw && h == d->dh && w == d->w && h == d->h) return;
+    d->dw = d->w = w; d->dh = d->h = h;
+    int native = w == d->nw && h == d->nh;
+    rt_log("[display] desktop %ux%u%s\n", w, h, native ? " (native)" : " (emulated: scaled to the screen)");
+    cocoa_set_virtual_screen(native ? 0 : (int)w, native ? 0 : (int)h);
+    win_relayout();
+}
+// sizes of the primary display: [0],[1] the desktop's, [2],[3] the screen's own
+void display_sizes(uint32_t s[4]) {
+    s[0] = s[1] = s[2] = s[3] = 0;
+    if (!disp_count()) return;
+    s[0] = disps[0].dw; s[1] = disps[0].dh; s[2] = disps[0].nw; s[3] = disps[0].nh;
+}
 // A fullscreen game switching to windowed mode only restyles its window (Windows drops a CDS_FULLSCREEN mode
 // on its own then): when a top-level window gets a title bar while a mode is emulated, go back to the
 // desktop mode, so a windowed 1280x720 game is a 1280x720 window on the real screen, not the whole screen.

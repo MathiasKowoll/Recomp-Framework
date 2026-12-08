@@ -310,6 +310,9 @@ static void layout(RTWindow *w, int x, int y, int cw, int ch) {
     NSArray *scr = [NSScreen screens];
     int sw = g_vw ? g_vw : (int)lround(primary_w() * g_scale), sh = g_vh ? g_vh : (int)lround(primary_h() * g_scale);
     BOOL fs = !(w.styleMask & NSWindowStyleMaskTitled) && x <= 0 && y <= 0 && (x + cw >= sw || y + ch >= sh) && cw > 0 && ch > 0 && scr.count;
+    // ...and so is a borderless window as large as the screen wherever it was left (a mode emulated after the window
+    // was placed: macOS had moved it below the menu bar)
+    if (!fs && !(w.styleMask & NSWindowStyleMaskTitled) && cw >= sw && ch >= sh && sw > 0 && scr.count) { fs = YES; x = y = 0; }
     w.fullscreen = fs;
     if (fs) {
         NSRect sf = ((NSScreen *)scr[0]).frame;
