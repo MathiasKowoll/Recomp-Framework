@@ -133,13 +133,24 @@ static void en_GetDevice(CPU *c) { wr64(A2, G(&device)); RET(S_OK); }
 static void co_GetCount(CPU *c) { wr32(A1, A0 == G(&collection_render) ? 1 : 0); RET(S_OK); }
 static void co_Item(CPU *c) { if (A0 != G(&collection_render) || A1) { wr64(A2, 0); RET(0x80070057u); return; } wr64(A2, G(&device)); RET(S_OK); }
 
+// ---------------- IMMEndpoint (QueryInterface of a device): GetDataFlow ----------------
+static Obj endpoint; static uint64_t vt_endpoint[4];
+static void ep_GetDataFlow(CPU *c) { wr32(A1, 0); RET(S_OK); }   // eRender
+// IMMDevice::QueryInterface: IMMEndpoint {1BE09788-...} is another object; the device answers to IUnknown and its own
+static void dv_qi(CPU *c) {
+    uint32_t d1 = rd32(A1);
+    if (d1 == 0x1BE09788u) { endpoint.refs++; wr64(A2, G(&endpoint)); RET(S_OK); return; }
+    if (d1 == 0 || d1 == 0xD666063Fu) { ((Obj *)PTR(A0))->refs++; wr64(A2, A0); RET(S_OK); return; }
+    wr64(A2, 0); RET(E_NOINTERFACE);
+}
 // ---------------- IMMDevice ----------------
 // Activate(iid, clsctx, params, **iface): IAudioClient {1CB9AD4C-...}
 static void dv_Activate(CPU *c) {
     uint32_t d1 = rd32(A1);
     if (d1 == 0x1CB9AD4Cu) { cl.obj.refs++; wr64(AN(4), G(&cl.obj)); RET(S_OK); return; }
     rt_log("[wasapi] IMMDevice::Activate({%08X-...}) not supported\n", d1);
-    wr64(AN(4), 0); RET(E_NOINTERFACE);
+    if (AN(4)) wr64(AN(4), 0);
+    RET(E_NOINTERFACE);
 }
 static void dv_OpenPropertyStore(CPU *c) { wr64(A2, G(&props)); RET(S_OK); }
 static void dv_GetId(CPU *c) { wr64(A1, G(utf8_to_w16("{0.0.0.00000000}.{macos-default-output}"))); RET(S_OK); }
@@ -231,7 +242,8 @@ static void fill(uint64_t *vt, int n, const gfn *f, const char *name) { for (int
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static void build(void) {
     const gfn en[8] = { obj_qi, obj_addref, obj_release, en_EnumAudioEndpoints, en_GetDefaultAudioEndpoint, en_GetDevice, ok, ok };
-    const gfn dv[7] = { obj_qi, obj_addref, obj_release, dv_Activate, dv_OpenPropertyStore, dv_GetId, dv_GetState };
+    const gfn ep[4] = { obj_qi, obj_addref, obj_release, ep_GetDataFlow };
+    const gfn dv[7] = { dv_qi, obj_addref, obj_release, dv_Activate, dv_OpenPropertyStore, dv_GetId, dv_GetState };
     const gfn co[5] = { obj_qi, obj_addref, obj_release, co_GetCount, co_Item };
     const gfn ps[8] = { obj_qi, obj_addref, obj_release, ps_GetCount, notimpl, ps_GetValue, notimpl, notimpl };
     const gfn ac[15] = { obj_qi, obj_addref, obj_release, ac_Initialize, ac_GetBufferSize, ac_GetStreamLatency, ac_GetCurrentPadding,
@@ -241,6 +253,7 @@ static void build(void) {
     fill(vt_enum, 8, en, "IMMDeviceEnumerator"); fill(vt_dev, 7, dv, "IMMDevice"); fill(vt_coll, 5, co, "IMMDeviceCollection");
     fill(vt_props, 8, ps, "IPropertyStore"); fill(vt_client, 15, ac, "IAudioClient"); fill(vt_render, 5, rc, "IAudioRenderClient");
     fill(vt_clock, 6, ck, "IAudioClock");
+    fill(vt_endpoint, 4, ep, "IMMEndpoint"); endpoint = (Obj){ G(vt_endpoint), 1 };
     enumerator = (Obj){ G(vt_enum), 1 }; device = (Obj){ G(vt_dev), 1 }; collection_render = (Obj){ G(vt_coll), 1 };
     collection_empty = (Obj){ G(vt_coll), 1 }; props = (Obj){ G(vt_props), 1 }; cl.obj = (Obj){ G(vt_client), 1 };
     render = (Obj){ G(vt_render), 1 }; aclock = (Obj){ G(vt_clock), 1 };

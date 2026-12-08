@@ -73,7 +73,7 @@ typedef struct {
 static pthread_mutex_t xmu;
 static pthread_cond_t xcv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t x_once = PTHREAD_ONCE_INIT;
-static uint64_t vt_engine[16], vt_source[29], vt_voice[19];
+static uint64_t vt_engine[16], vt_source[29], vt_voice[19], vt_engine29[13], vt_master29[20];
 static __thread int on_audio_thread;
 
 #define THIS_V ((Voice *)PTR(A0))
@@ -535,7 +535,13 @@ static void *audio_main(void *p) {
 
 // ---------------- IXAudio2Voice (shared by all voice kinds) ----------------
 // GetVoiceDetails(this, XAUDIO2_VOICE_DETAILS*): CreationFlags, InputChannels, InputSampleRate
-static void v_GetVoiceDetails(CPU *c) { Voice *v = THIS_V; wr32(A1, v->flags); wr32(A1 + 4, v->channels); wr32(A1 + 8, v->rate); }
+static void m_GetChannelMask(CPU *c);
+static int x29;   // the engine was made by XAudio2Create (2.8/2.9): XAUDIO2_VOICE_DETAILS has ActiveFlags after CreationFlags
+static void v_GetVoiceDetails(CPU *c) {
+    Voice *v = THIS_V;
+    if (x29) { wr32(A1, v->flags); wr32(A1 + 4, v->flags); wr32(A1 + 8, v->channels); wr32(A1 + 12, v->rate); }
+    else { wr32(A1, v->flags); wr32(A1 + 4, v->channels); wr32(A1 + 8, v->rate); }
+}
 static void v_SetOutputVoices(CPU *c) { pthread_mutex_lock(&xmu); parse_sends(THIS_V, A1); pthread_mutex_unlock(&xmu); RET(S_OK); }
 static void v_SetEffectChain(CPU *c) { pthread_mutex_lock(&xmu); parse_chain(THIS_V, A1); pthread_mutex_unlock(&xmu); RET(S_OK); }
 // EnableEffect / DisableEffect(this, index, opset); GetEffectState(this, index, BOOL *on)
@@ -698,7 +704,7 @@ static void s_SetSourceSampleRate(CPU *c) { Voice *v = THIS_V; if (v->nq) { RET(
 static void e_QueryInterface(CPU *c) {
     // IID_IXAudio2 (2.7) {8BCF1F58-9FE7-4583-8AC6-E2ADC465C8BB}; IUnknown {00000000-0000-0000-C000-000000000046}
     uint32_t d1 = rd32(A1);
-    if (d1 == 0x8BCF1F58u || d1 == 0) { THIS_E->refs++; wr64(A2, A0); RET(S_OK); return; }
+    if (d1 == 0x8BCF1F58u || d1 == 0 || x29) { THIS_E->refs++; wr64(A2, A0); RET(S_OK); return; }
     wr64(A2, 0); RET(E_NOINTERFACE);
 }
 static void e_AddRef(CPU *c) { RET((uint32_t)++THIS_E->refs); }
@@ -787,6 +793,7 @@ static void e_CreateMasteringVoice(CPU *c) {
     uint32_t ch = (uint32_t)A2 ? (uint32_t)A2 : 2, rate = (uint32_t)A3 ? (uint32_t)A3 : 48000;
     Voice *v = new_voice(e, V_MASTER, ch, rate, (uint32_t)AN(4));
     e->master = v;
+    if (x29) v->vtbl = G(vt_master29);
     wr64(A1, G(v));
     rt_log("[xaudio2] mastering voice: %u ch, %u Hz\n", ch, rate);
     RET(S_OK);
@@ -825,7 +832,14 @@ static void build_vtables(void) {
     for (int i = 0; i < 16; i++) vt_engine[i] = rt_host_fn(eng[i], "IXAudio2 (2.7)");
     for (int i = 0; i < 19; i++) vt_voice[i] = vt_source[i] = rt_host_fn(voice[i], "IXAudio2Voice");
     for (int i = 0; i < 10; i++) vt_source[19 + i] = rt_host_fn(src[i], "IXAudio2SourceVoice");
+    // 2.8/2.9: IXAudio2 without GetDeviceCount, GetDeviceDetails and Initialize; the mastering voice has GetChannelMask
+    for (int i = 0; i < 3; i++) vt_engine29[i] = vt_engine[i];
+    for (int i = 3; i < 13; i++) vt_engine29[i] = vt_engine[i + 3];
+    for (int i = 0; i < 19; i++) vt_master29[i] = vt_voice[i];
+    vt_master29[19] = rt_host_fn(m_GetChannelMask, "IXAudio2MasteringVoice");
 }
+// IXAudio2MasteringVoice::GetChannelMask (2.8 on)
+static void m_GetChannelMask(CPU *c) { Voice *v = THIS_V; if (A1) wr32(A1, v->channels == 1 ? 0x4 : v->channels == 6 ? 0x3F : v->channels == 8 ? 0x63F : 0x3); RET(S_OK); }
 // ---------------- XAPO effects (xaudio2fx: AudioReverb, AudioVolumeMeter) ----------------
 // The silent engine ignores effect chains, so an effect only has to be a well-behaved object: IUnknown, IXAPO and
 // IXAPOParameters, passing audio through. Games create these and hand them to SetEffectChain.
@@ -889,3 +903,40 @@ uint32_t xaudio2_cocreate(uint64_t clsid, uint64_t iid, uint64_t ppv) {
     wr64(ppv, G(g_engine));
     return S_OK;
 }
+
+// ---------------- XAudio2 2.8/2.9: the flat API of xaudio2_9.dll / xaudio2_9redist.dll ----------------
+// HRESULT XAudio2Create(IXAudio2 **, UINT32 Flags, XAUDIO2_PROCESSOR): the same engine behind the later interface.
+void I_xaudio2_9_dll_XAudio2Create(CPU *c) {
+    uint64_t out = A0;
+    if (!out) { RET(E_INVALIDARG); return; }
+    pthread_once(&x_once, build_vtables);
+    x29 = 1;
+    if (!g_engine) {
+        Engine *e = calloc(1, sizeof *e);
+        e->vtbl = G(vt_engine29); e->running = 1;
+        e->cpu = cpu_new(1u << 20);
+        pthread_create(&e->thread, NULL, audio_main, e);
+        g_engine = e;
+        rt_log("[xaudio2] engine created (2.9)\n");
+    } else if (g_engine->refs == 0) {
+        pthread_mutex_lock(&xmu);
+        while (g_engine->in_pass) pthread_cond_wait(&xcv, &xmu);
+        for (Voice *v = g_engine->voices; v; v = v->next) v->dead = 1;
+        g_engine->voices = NULL; g_engine->master = NULL; g_engine->ncallbacks = 0; g_engine->running = 1;
+        pthread_mutex_unlock(&xmu);
+        rt_log("[xaudio2] engine re-created (2.9)\n");
+    }
+    g_engine->refs++;
+    wr64(out, G(g_engine));
+    RET(S_OK);
+}
+static void new_xapo(CPU *c, int kind) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, build_xapo_vtable);
+    Xapo *x = calloc(1, sizeof *x);
+    x->vtbl = G(vt_xapo); x->refs = 1; x->kind = kind;
+    wr64(A0, G(x)); RET(S_OK);
+}
+void I_xaudio2_9_dll_CreateAudioReverb(CPU *c) { new_xapo(c, FX_REVERB); }
+void I_xaudio2_9_dll_CreateAudioVolumeMeter(CPU *c) { new_xapo(c, FX_METER); }
+void I_xaudio2_9_dll_X3DAudioInitialize(CPU *c) { RET(S_OK); }
