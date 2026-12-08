@@ -44,6 +44,9 @@ typedef struct {
     int offline_no_http;           // WinHttpCheckPlatform reports WinHTTP unavailable, so the game makes no web
                                    // requests (telemetry, online config). Needs the check to come after SteamAPI_Init,
                                    // unless offline is forced by <PREFIX>_STEAM_OFFLINE.
+    int guest_cwd;                 // SetCurrentDirectory changes the directory relative paths are resolved against
+                                   // (Unreal Engine: it moves to <game>\\Binaries\\Win64 and names its files
+                                   // "../../../Game/Content/..."). 0: the current directory is always win_dir
 } RtGame;
 
 extern const RtGame rt_game;

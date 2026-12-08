@@ -60,6 +60,8 @@ const GModule *rt_module_at(uint64_t a);
 int rt_load_module(const GModule *m, const char *host_path);
 void rt_register_module_tls(const GModule *m, uint64_t start, uint64_t end, uint64_t index, uint32_t zero);   // teb.c
 void rt_module_tls_attach(const GModule *m);
+uint64_t rt_data_import(const char *name);   // msvcp.c: the address of an object imported as data ("dll!name"), or 0 for a function
+const char *rt_exe_win_dir(void);   // rt.c: the Windows folder the exe is in (win_dir, or a folder below it)
 char *rt_module_file(const GModule *m, const char *win);   // rt.c: $RT_MODULE_DIR/<name>.dll, else win mapped to the host
 uint64_t rt_module_export(uint64_t base, uint64_t name);
 const char *rt_guest_env(const char *name);   // kernel32.c: the guest environment (Windows variables + DXVK_/MESA_ passthrough)

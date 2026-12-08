@@ -671,7 +671,7 @@ static const char *module_name(uint64_t h);
 static void module_path(uint64_t h, char *out, size_t n) {
     const GModule *m = h ? rt_module_at(h) : NULL;
     const char *sys = h ? module_name(h) : NULL;
-    if (m) snprintf(out, n, "%s\\%s.dll", rt_game.win_dir, m->name);
+    if (m) snprintf(out, n, "%s\\%s.dll", rt_exe_win_dir(), m->name);
     else if (sys) snprintf(out, n, "C:\\Windows\\System32\\%s.dll", sys);
     else snprintf(out, n, "%s\\%s", rt_game.win_dir, rt_game.exe);
     for (char *q = out; *q; q++) if (*q == '/') *q = '\\';   // rt_game.exe uses '/': Windows code splits paths at '\\'
@@ -704,6 +704,7 @@ static void dll_base(const char *name, char *out, size_t n) {
     size_t k = 0; for (; b[k] && k < n - 1; k++) out[k] = (char)tolower((unsigned char)b[k]); out[k] = 0;
     char *dot = strrchr(out, '.'); if (dot && (!strcmp(dot, ".dll") || !strcmp(dot, ".drv"))) *dot = 0;
     if (!strncmp(out, "api-ms-win-", 11) || !strncmp(out, "ext-ms-win-", 11)) snprintf(out, n, "kernel32");
+    if (!strcmp(out, "xaudio2_9redist")) snprintf(out, n, "xaudio2_9");   // the redistributable copy games ship
 }
 static uint64_t pseudo_module(const char *name) {
     char b[128]; dll_base(name, b, sizeof b);
@@ -722,7 +723,7 @@ static uint64_t real_module(CPU *c, const char *name, int load) {
     char win[1024];
     int has_dir = strchr(name, '\\') || strchr(name, '/') || strchr(name, ':');
     const char *dot = strrchr(name, '.');
-    snprintf(win, sizeof win, "%s%s%s%s", has_dir ? "" : rt_game.win_dir, has_dir ? "" : "\\", name, dot && !strpbrk(dot, "\\/") ? "" : ".dll");
+    snprintf(win, sizeof win, "%s%s%s%s", has_dir ? "" : rt_exe_win_dir(), has_dir ? "" : "\\", name, dot && !strpbrk(dot, "\\/") ? "" : ".dll");
     char *host = rt_module_file(m, win);
     int ok = host && rt_load_module(m, host);
     free(host);
@@ -780,6 +781,14 @@ void I_kernel32_dll_GetProcAddress(CPU *c) {
         RET(f); return;
     }
     const char *mod = module_name(A0);
+    if (mod && !(A1 >> 16) && !strcmp(mod, "xaudio2_9")) {   // xaudio2_9redist.lib imports by ordinal
+        static const char *by_ordinal[] = { NULL, "XAudio2Create", "CreateAudioReverb", "CreateAudioVolumeMeter", "CreateFX", "X3DAudioCalculate", "X3DAudioInitialize" };
+        char sym[96]; void *f = NULL;
+        if (A1 >= 1 && A1 <= 6) { snprintf(sym, sizeof sym, "I_xaudio2_9_dll_%s", by_ordinal[A1]); f = dlsym(RTLD_DEFAULT, sym); }
+        if (f) { RET(rt_host_fn((gfn)f, strdup(sym))); return; }
+        rt_log("[win32] GetProcAddress(xaudio2_9, ordinal %llu) -> not implemented\n", (unsigned long long)A1);
+        set_last_error(127); RET(0); return;
+    }
     if (!mod || !(A1 >> 16)) {
         rt_log("[win32] GetProcAddress(%llx, %s) -> 0\n", (unsigned long long)A0, A1 >> 16 ? (const char *)PTR(A1) : "#ordinal");
         set_last_error(127); RET(0); return;
@@ -935,11 +944,13 @@ static void verify_version(CPU *c, uint32_t sp_off) {
 
 // ---------------- file mappings ----------------
 // CreateFileMappingA(file, sa, protect, sizeHigh, sizeLow, name): anonymous (file = INVALID_HANDLE_VALUE) memory, or a
-// file's contents read into memory (a private copy: writes through the view are not written back). Named mappings are
+// file's contents mapped copy-on-write (a private copy: writes through the view are not written back; a game's 4 GB
+// pak file costs nothing until its pages are touched). Named mappings are
 // shared within the process; a second create of a name returns the same object with ERROR_ALREADY_EXISTS.
 #include "handles.h"
 #include <sys/stat.h>
-typedef struct { void *mem; uint64_t size; char name[128]; } Mapping;
+#include <sys/mman.h>
+typedef struct { void *mem; uint64_t size; int mapped; char name[128]; } Mapping;
 static pthread_mutex_t map_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { char name[128]; uint64_t handle; } named_maps[64];   // named mappings, for a second create of a name
 static void mapping_close(HObj *o) {
@@ -948,7 +959,8 @@ static void mapping_close(HObj *o) {
         pthread_mutex_lock(&map_mu);
         for (int i = 0; i < 64; i++) if (named_maps[i].handle == o->handle) named_maps[i].handle = 0;
         pthread_mutex_unlock(&map_mu);
-        free(m->mem); free(m);
+        if (m->mapped) munmap(m->mem, m->size); else free(m->mem);
+        free(m);
     }
     o->data = NULL;
 }
@@ -973,8 +985,19 @@ void I_kernel32_dll_CreateFileMappingA(CPU *c) {
         if (!f || f->type != HT_FILE) { free(m); set_last_error(6); RET(0); return; }   // ERROR_INVALID_HANDLE
         struct stat st; if (fstat(f->fd, &st)) { free(m); set_last_error(5); RET(0); return; }
         if (!size) size = (uint64_t)st.st_size;
-        m->mem = calloc(1, size ? size : 1);
-        if (m->mem && st.st_size) pread(f->fd, m->mem, (size_t)((uint64_t)st.st_size < size ? (uint64_t)st.st_size : size), 0);
+        if (size && size <= (uint64_t)st.st_size) {
+            m->mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, f->fd, 0);
+            if (m->mem == MAP_FAILED) m->mem = NULL; else m->mapped = 1;
+        }
+        if (!m->mem) {   // larger than the file (the rest reads as zero), or not mappable: a copy, read in pieces
+            m->mem = calloc(1, size ? size : 1);                       // (one read() takes at most 2 GB)
+            uint64_t n = (uint64_t)st.st_size < size ? (uint64_t)st.st_size : size, at = 0;
+            while (m->mem && at < n) {
+                ssize_t r = pread(f->fd, (uint8_t *)m->mem + at, (size_t)(n - at < (1u << 30) ? n - at : (1u << 30)), (off_t)at);
+                if (r <= 0) break;
+                at += (uint64_t)r;
+            }
+        }
     } else {
         if (!size) { free(m); set_last_error(87); RET(0); return; }   // ERROR_INVALID_PARAMETER
         m->mem = calloc(1, size);

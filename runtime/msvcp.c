@@ -573,3 +573,55 @@ CP(_get___time_get_DV__istreambuf_iterator_DU__char_traits_D_std___std___std__QE
     wr64(ret, in.sb); wr64(ret + 8, 0);
     RET(ret);
 }
+
+// ---------------- ios_base::xalloc / iword / pword ----------------
+// The per-stream arrays a library keeps its own stream state in (OpenVDB tags its streams this way). Kept beside the
+// stream: one node per (stream, index), found by a list walk; nodes live as long as the process.
+static _Atomic int ios_xalloc_next;
+typedef struct IosSlot { struct IosSlot *next; uint64_t ios; int idx; int32_t word; uint64_t ptr; } IosSlot;
+static IosSlot *ios_slots;
+static pthread_mutex_t ios_slot_mu = PTHREAD_MUTEX_INITIALIZER;
+static IosSlot *ios_slot(uint64_t ios, int idx) {
+    pthread_mutex_lock(&ios_slot_mu);
+    IosSlot *s = ios_slots;
+    while (s && !(s->ios == ios && s->idx == idx)) s = s->next;
+    if (!s) { s = calloc(1, sizeof *s); s->ios = ios; s->idx = idx; s->next = ios_slots; ios_slots = s; }
+    pthread_mutex_unlock(&ios_slot_mu);
+    return s;
+}
+CP(_xalloc_ios_base_std__SAHXZ) { RET((uint32_t)ios_xalloc_next++); }
+CP(_iword_ios_base_std__QEAAAEAJH_Z) { RET(G(&ios_slot(A0, (int)A1)->word)); }
+CP(_pword_ios_base_std__QEAAAEAPEAXH_Z) { RET(G(&ios_slot(A0, (int)A1)->ptr)); }
+CP(_precision_ios_base_std__QEBA_JXZ) { RET(rd64(A0 + IB_PREC)); }
+CP(_precision_ios_base_std__QEAA_J_J_Z) { uint64_t old = rd64(A0 + IB_PREC); wr64(A0 + IB_PREC, A1); RET(old); }
+
+// ---------------- data imports ----------------
+// Objects the game imports as data: its import slot must hold the object's address, not a function's (rt.c asks
+// here before it binds a slot). std::cout and std::cerr are streams over the base stream buffer, which takes nothing:
+// what the game prints there is dropped. locale::id objects and std::_Raise_handler are words the game reads.
+uint64_t rt_data_import(const char *name) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static struct { uint8_t os[0x68]; uint8_t sb[0x68]; int made; } streams[2];
+    static uint64_t words[4];
+    if (strncmp(name, "msvcp140.dll!", 13)) return 0;
+    const char *n = name + 13;
+    int k = !strcmp(n, "?cout@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A") ? 0
+          : !strcmp(n, "?cerr@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A") ? 1
+          : !strcmp(n, "?clog@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A") ? 1 : -1;
+    if (k >= 0) {
+        pthread_mutex_lock(&mu);
+        if (!streams[k].made) {
+            CPU t; memset(&t, 0, sizeof t);
+            t.rcx = G(streams[k].sb); I_msvcp140_dll___0__basic_streambuf_DU__char_traits_D_std___std__IEAA_XZ(&t);
+            t.rcx = G(streams[k].os); t.rdx = G(streams[k].sb); t.r8 = 0; t.r9 = 1;
+            I_msvcp140_dll___0__basic_ostream_DU__char_traits_D_std___std__QEAA_PEAV__basic_streambuf_DU__char_traits_D_std___1__N_Z(&t);
+            streams[k].made = 1;
+        }
+        pthread_mutex_unlock(&mu);
+        return G(streams[k].os);
+    }
+    if (!strcmp(n, "?id@?$codecvt@DDU_Mbstatet@@@std@@2V0locale@2@A")) return G(&words[0]);
+    if (!strcmp(n, "?id@?$ctype@D@std@@2V0locale@2@A")) return G(&words[1]);
+    if (!strcmp(n, "?_Raise_handler@std@@3P6AXAEBVexception@stdext@@@ZEA")) return G(&words[2]);
+    return 0;
+}

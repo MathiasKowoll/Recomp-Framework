@@ -51,7 +51,14 @@ extern void I_kernel32_dll_CloseHandle(CPU *c);
 // ---------------- path mapping ----------------
 static char g_root[PATH_MAX];        // host directory behind rt_game.win_dir
 static char g_data[PATH_MAX];        // host directory holding the other drives
-#define g_wcwd (rt_game.win_dir)   // the guest cwd: where the game believes it is installed
+#define g_wdir (rt_game.win_dir)   // where the game believes it is installed: the guest path of g_root
+// The guest's current directory. It starts as win_dir and, for most games, stays there: SetCurrentDirectory is
+// accepted and ignored. With rt_game.guest_cwd the game can change it (Unreal Engine moves to its Binaries folder and
+// names everything relative to that: "../../../Game/Content"). A changed value is a malloc'd normalized path that
+// is never freed, so readers need no lock.
+static char *_Atomic g_cwd_set;
+static const char *wcwd(void) { const char *p = g_cwd_set; return p ? p : rt_game.win_dir; }
+#define g_wcwd (wcwd())
 static pthread_once_t paths_once = PTHREAD_ONCE_INIT;
 static uint32_t drive_made;          // bit per drive letter: host directory exists
 
@@ -66,7 +73,7 @@ static void paths_init(void) {
     if (d && *d) snprintf(g_data, sizeof g_data, "%s", d);
     else snprintf(g_data, sizeof g_data, "%s/Library/Application Support/%s", getenv("HOME") ? getenv("HOME") : "/tmp", rt_game.data_name);
     mkdir_p(g_data);
-    rt_log("[files] %s -> %s; other drives -> %s/<drive>\n", g_wcwd, g_root, g_data);
+    rt_log("[files] %s -> %s; other drives -> %s/<drive>\n", g_wdir, g_root, g_data);
 }
 
 // Normalize a guest path to an absolute "X:\a\b" form (or pass a UNC/device path through).
@@ -80,13 +87,14 @@ static int win_full(const char *in, char *out, size_t n) {
     if (!strncmp(p, "\\\\?\\", 4)) p += 4;
     if (p[0] == '\\' && p[1] == '\\') return snprintf(out, n, "%s", p) < (int)n;
     char t[4096];
+    const char *cwd = g_wcwd;
     if (isalpha((unsigned char)p[0]) && p[1] == ':') {
         char drive = (char)toupper((unsigned char)p[0]);
         if (p[2] == '\\') snprintf(t, sizeof t, "%c:%s", drive, p + 2);
-        else if (drive == g_wcwd[0]) snprintf(t, sizeof t, "%s\\%s", g_wcwd, p + 2);   // drive-relative
+        else if (drive == cwd[0]) snprintf(t, sizeof t, "%s\\%s", cwd, p + 2);   // drive-relative
         else snprintf(t, sizeof t, "%c:\\%s", drive, p + 2);
-    } else if (p[0] == '\\') snprintf(t, sizeof t, "%c:%s", g_wcwd[0], p);
-    else snprintf(t, sizeof t, "%s\\%s", g_wcwd, p);
+    } else if (p[0] == '\\') snprintf(t, sizeof t, "%c:%s", cwd[0], p);
+    else snprintf(t, sizeof t, "%s\\%s", cwd, p);
     int trailing = L && s[L - 1] == '\\';
 
     char *comp[512]; int nc = 0;
@@ -143,8 +151,8 @@ static char *host_path(const char *win) {
     if (full[0] == '\\') { set_last_error(ERR_BAD_NETPATH); return NULL; }   // UNC and \\.\ devices
     const char *rest = full + 2;
     char base[PATH_MAX];
-    size_t wl = strlen(g_wcwd) - 2;   // win_dir without its drive ("\\Games\\X")
-    if (toupper((unsigned char)full[0]) == toupper((unsigned char)g_wcwd[0]) && !strncasecmp(rest, g_wcwd + 2, wl) && (rest[wl] == '\\' || !rest[wl])) {
+    size_t wl = strlen(g_wdir) - 2;   // win_dir without its drive ("\\Games\\X")
+    if (toupper((unsigned char)full[0]) == toupper((unsigned char)g_wdir[0]) && !strncasecmp(rest, g_wdir + 2, wl) && (rest[wl] == '\\' || !rest[wl])) {
         snprintf(base, sizeof base, "%s", g_root);
         rest += wl;
     } else {
@@ -674,8 +682,22 @@ void I_kernel32_dll_FindClose(CPU *c) { I_kernel32_dll_CloseHandle(c); }
 static void get_cwd(CPU *c, int wide) { RET(put_str(A1, (uint32_t)A0, g_wcwd, wide)); }
 void I_kernel32_dll_GetCurrentDirectoryA(CPU *c) { get_cwd(c, 0); }
 void I_kernel32_dll_GetCurrentDirectoryW(CPU *c) { get_cwd(c, 1); }
-void I_kernel32_dll_SetCurrentDirectoryA(CPU *c) { RET(1); }   // the guest cwd stays win_dir
-void I_kernel32_dll_SetCurrentDirectoryW(CPU *c) { RET(1); }
+// SetCurrentDirectory: the guest cwd stays win_dir, unless the game opts in (rt_game.guest_cwd). Then the directory
+// has to exist, as on Windows.
+static void set_cwd(CPU *c, const char *dir) {
+    if (!rt_game.guest_cwd) { RET(1); return; }
+    char full[4096]; struct stat st;
+    if (!dir || !*dir || !win_full(dir, full, sizeof full)) { set_last_error(ERR_INVALID_NAME); RET(0); return; }
+    char *h = host_path(full);
+    if (!h || stat(h, &st) || !S_ISDIR(st.st_mode)) { free(h); set_last_error(ERR_PATH_NOT_FOUND); RET(0); return; }
+    free(h);
+    size_t L = strlen(full);
+    if (L > 3 && full[L - 1] == '\\') full[L - 1] = 0;   // "C:\a\b", but "C:\" keeps its backslash
+    g_cwd_set = strdup(full);
+    RET(1);
+}
+void I_kernel32_dll_SetCurrentDirectoryA(CPU *c) { set_cwd(c, PTR(A0)); }
+void I_kernel32_dll_SetCurrentDirectoryW(CPU *c) { char *d = A0 ? w16_to_utf8(PTR(A0)) : NULL; set_cwd(c, d); free(d); }
 // set *filepart to the character after the last backslash of the result (NULL if it ends with one)
 static void set_filepart(uint64_t buf, uint64_t fp, int wide) {
     if (!fp) return;

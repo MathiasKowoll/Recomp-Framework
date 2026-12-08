@@ -264,7 +264,7 @@ void rt_load_image(const char *path) {
     }
     fclose(f);
     // imports: every IAT slot points at the native implementation (or its "unimplemented" stub)
-    for (int i = 0; i < ngimports; i++) wr64(gimports[i].slot, rt_host_fn(gimports[i].fn, gimports[i].name));
+    for (int i = 0; i < ngimports; i++) { uint64_t d = rt_data_import(gimports[i].name); wr64(gimports[i].slot, d ? d : rt_host_fn(gimports[i].fn, gimports[i].name)); }
 }
 
 // ---------------- translated DLLs ----------------
@@ -305,7 +305,7 @@ int rt_load_module(const GModule *m, const char *host_path) {
     }
     fclose(f);
     for (int i = 0; i < m->nrelocs; i++) wr64(m->relocs[i], rd64(m->relocs[i]) + (uint64_t)m->delta);   // rebased image
-    for (int i = 0; i < m->nimports; i++) wr64(m->imports[i].slot, rt_host_fn(m->imports[i].fn, m->imports[i].name));
+    for (int i = 0; i < m->nimports; i++) { uint64_t d = rt_data_import(m->imports[i].name); wr64(m->imports[i].slot, d ? d : rt_host_fn(m->imports[i].fn, m->imports[i].name)); }
     rt_module_tls_attach(m);   // static TLS slot in every thread, before DllMain runs
     module_loaded[idx] = 1;
     rt_log("[rt] loaded %s at 0x%llx (%d functions)\n", m->name, (unsigned long long)m->base, m->nfuncs);
@@ -318,6 +318,18 @@ int rt_load_module(const GModule *m, const char *host_path) {
 static pthread_mutex_t mod_mu = PTHREAD_MUTEX_INITIALIZER;
 // Host file behind a translated DLL: $RT_MODULE_DIR/<name>.dll when that exists (DLLs the game folder does not
 // have, e.g. a D3D11 implementation), else the guest path `win` mapped to the host. malloc'd, or NULL.
+// The Windows folder the exe is in: win_dir, plus the folder part of rt_game.exe when the exe is not in the game
+// folder's root (Unreal Engine: <game>\\Binaries\\Win64). The DLLs next to the exe load from there, as on Windows.
+const char *rt_exe_win_dir(void) {
+    static char dir[1024];
+    if (!dir[0]) {
+        char t[1024]; snprintf(t, sizeof t, "%s\\%s", rt_game.win_dir, rt_game.exe);
+        for (char *q = t; *q; q++) if (*q == '/') *q = '\\';
+        char *sl = strrchr(t, '\\'); if (sl) *sl = 0;
+        snprintf(dir, sizeof dir, "%s", t);
+    }
+    return dir;
+}
 char *rt_module_file(const GModule *m, const char *win) {
     const char *dir = getenv("RT_MODULE_DIR");
     if (dir && *dir) {
@@ -330,7 +342,7 @@ void rt_module_call(CPU *c, const GModule *m, uint64_t addr) {
     if (!rt_module_loaded(m)) {
         pthread_mutex_lock(&mod_mu);
         if (!rt_module_loaded(m)) {
-            char win[256]; snprintf(win, sizeof win, "%s\\%s.dll", rt_game.win_dir, m->name);
+            char win[256]; snprintf(win, sizeof win, "%s\\%s.dll", rt_exe_win_dir(), m->name);
             char *host = rt_module_file(m, win);
             CPU save = *c;   // DllMain runs on this CPU: keep the call's argument registers
             if (host && rt_load_module(m, host) && m->entry) {

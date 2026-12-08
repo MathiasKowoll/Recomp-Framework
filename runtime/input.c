@@ -81,6 +81,11 @@ void I_xinput1_3_dll_XInputGetCapabilities(CPU *c) { get_caps(c); }
 void I_xinput1_3_dll_XInputEnable(CPU *c) { }
 void I_xinput1_3_dll_XInputGetBatteryInformation(CPU *c) { get_battery(c); }
 void I_xinput1_3_dll_XInputGetKeystroke(CPU *c) { get_keystroke(c); }
+// xinput9_1_0 (the one Windows always has; Wwise's AkMotion takes these three with GetProcAddress and calls them
+// unchecked once a controller is there)
+void I_xinput9_1_0_dll_XInputGetState(CPU *c) { get_state(c, 0); }
+void I_xinput9_1_0_dll_XInputSetState(CPU *c) { set_state(c); }
+void I_xinput9_1_0_dll_XInputGetCapabilities(CPU *c) { get_caps(c); }
 
 // ---------------- ole32.dll ----------------
 #define REGDB_E_CLASSNOTREG 0x80040154u

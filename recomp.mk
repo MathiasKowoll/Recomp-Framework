@@ -80,7 +80,7 @@ $(BUILD)/libgame.a: $(GEN_OBJ)
 # ---- runtime ----
 FW_RT_C = rt.c teb.c kernel32.c handles.c files.c vulkan.c display.c window.c bcrypt.c input.c xaudio2.c pdh.c \
           system.c dinput.c sockets.c wasapi.c fiber.c user32.c steam.c native.c spvfix.c setjmp.c xreverb.c \
-          ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c iocp.c rawinput.c apiset.c crypt32.c
+          ucrt.c ucrt_stdio.c vcruntime.c msvcp.c cxxeh.c schannel.c iocp.c rawinput.c apiset.c crypt32.c win32_more.c
 # OpenSSL (static, Homebrew's openssl@3) for crypt32.c's certificates and Schannel's DTLS; without it they report
 # "not supported"
 OPENSSL ?= $(firstword $(wildcard /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3))

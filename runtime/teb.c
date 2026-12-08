@@ -99,24 +99,40 @@ void rt_module_tls_attach(const GModule *m) {
     pthread_mutex_unlock(&modtls_mu);
 }
 
-// TlsAlloc / TlsGetValue / TlsSetValue: slots live in each TEB
-static uint64_t tls_used;   // bitmap of 64 slots
+// TlsAlloc / TlsGetValue / TlsSetValue: slots 0..63 live in each TEB, slots 64..1087 in an array the TEB points to
+// (TlsExpansionSlots), made for a thread when it first sets one. A game with many DLLs that each carry a static CRT
+// (one FLS slot apiece) runs past the first 64.
+#define TEB_TLSEXPANSION 0x1780
+#define TLS_EXPANSION 1024
+static uint64_t tls_used[1 + TLS_EXPANSION / 64];   // bitmap
 static pthread_mutex_t tls_mu = PTHREAD_MUTEX_INITIALIZER;
 void I_kernel32_dll_TlsAlloc(CPU *c) {
     pthread_mutex_lock(&tls_mu);
-    for (int i = 0; i < 64; i++) if (!(tls_used >> i & 1)) { tls_used |= 1ull << i; pthread_mutex_unlock(&tls_mu); RET(i); return; }
+    for (int i = 0; i < 64 + TLS_EXPANSION; i++) if (!(tls_used[i / 64] >> (i % 64) & 1)) { tls_used[i / 64] |= 1ull << (i % 64); pthread_mutex_unlock(&tls_mu); RET(i); return; }
     pthread_mutex_unlock(&tls_mu);
     RET(0xFFFFFFFFu);
 }
-void I_kernel32_dll_TlsFree(CPU *c) { uint32_t i = (uint32_t)A0; if (i < 64) tls_used &= ~(1ull << i); RET(1); }
+void I_kernel32_dll_TlsFree(CPU *c) {
+    uint32_t i = (uint32_t)A0;
+    pthread_mutex_lock(&tls_mu);
+    if (i < 64 + TLS_EXPANSION) tls_used[i / 64] &= ~(1ull << (i % 64));
+    pthread_mutex_unlock(&tls_mu);
+    RET(1);
+}
 void I_kernel32_dll_TlsGetValue(CPU *c) {
     uint32_t i = (uint32_t)A0;
     set_last_error(0);
-    RET(i < 64 ? rd64(c->gsbase + TEB_TLSSLOTS + 8 * i) : 0);
+    if (i < 64) { RET(rd64(c->gsbase + TEB_TLSSLOTS + 8 * i)); return; }
+    uint64_t more = rd64(c->gsbase + TEB_TLSEXPANSION);
+    RET(more && i < 64 + TLS_EXPANSION ? rd64(more + 8 * (i - 64)) : 0);
 }
 void I_kernel32_dll_TlsSetValue(CPU *c) {
     uint32_t i = (uint32_t)A0;
-    if (i < 64) { wr64(c->gsbase + TEB_TLSSLOTS + 8 * i, A1); RET(1); } else RET(0);
+    if (i < 64) { wr64(c->gsbase + TEB_TLSSLOTS + 8 * i, A1); RET(1); return; }
+    if (i >= 64 + TLS_EXPANSION) { RET(0); return; }
+    uint64_t more = rd64(c->gsbase + TEB_TLSEXPANSION);
+    if (!more) { more = (uint64_t)(uintptr_t)calloc(TLS_EXPANSION, 8); wr64(c->gsbase + TEB_TLSEXPANSION, more); }
+    wr64(more + 8 * (i - 64), A1); RET(1);
 }
 void I_kernel32_dll_GetLastError(CPU *c) { RET(get_last_error()); }
 void I_kernel32_dll_SetLastError(CPU *c) { set_last_error((uint32_t)A0); }
