@@ -844,6 +844,27 @@ class FuncGen:
             return "%s.d[0]" % self.xmm(op) if self.isx(op) else "rdd(%s)" % self.ea(op)
         def x128(op):
             return self.xmm(op) if self.isx(op) else "rdx(%s)" % self.ea(op)
+        # The VEX compares on xmm registers: a compiler uses them in SSE code for the predicates SSE's cmpps cannot
+        # encode (greater-than, as _mm_cmp_ps(a, b, _CMP_GT_OS)). The other AVX instructions are not translated.
+        mv = re.match(r"vcmp(eq|lt|le|unord|neq|nlt|nle|ord|nge|ngt|false|ge|gt|true)(_o[qs]|_u[qs]|_s)?(ps|pd|ss|sd)$", m)
+        if mv and len(ops) == 3 and self.isx(ops[0]) and self.isx(ops[1]):
+            pred, suf, kind = mv.groups()
+            if pred == "eq" and suf in ("_uq", "_us"): pred = "equ"
+            if pred == "neq" and suf in ("_oq", "_os"): pred = "neqo"
+            vc = {"eq": "a == b", "lt": "a < b", "le": "a <= b", "unord": "(a != a) | (b != b)", "neq": "~(a == b)", "nlt": "~(a < b)",
+                  "nle": "~(a <= b)", "ord": "(a == a) & (b == b)", "equ": "(a == b) | (a != a) | (b != b)", "nge": "~(a >= b)",
+                  "ngt": "~(a > b)", "false": "(a == a) & (a != a)", "neqo": "(a < b) | (a > b)", "ge": "a >= b", "gt": "a > b",
+                  "true": "(a == a) | (a != a)"}[pred]
+            if kind in ("ps", "pd"):
+                if not (self.isx(ops[2]) or ops[2].size == 16): raise Unsupported("src " + m)
+                ty, f, ri, rf = ("v4f", "vf", "v4i", "vi") if kind == "ps" else ("v2d", "vd", "v2l", "vl")
+                e("{ XMM s1_ = %s, s2_ = %s, d_; %s a = s1_.%s, b = s2_.%s; d_.%s = (%s)(%s); %s = d_; }"
+                  % (self.xmm(ops[1]), x128(ops[2]), ty, f, f, rf, ri, vc, self.xmm(ops[0])))
+            else:   # the low lane; the rest of the first source
+                ty, f, ri, rf, rd = ("v4f", "vf", "v4i", "u", src32) if kind == "ss" else ("v2d", "vd", "v2l", "q", src64)
+                e("{ XMM s1_ = %s, d_ = s1_; %s a = s1_.%s, b = a; b[0] = %s; d_.%s[0] = ((%s)(%s))[0]; %s = d_; }"
+                  % (self.xmm(ops[1]), ty, f, rd(ops[2]), rf, ri, vc, self.xmm(ops[0])))
+            return True
         if m in ("movaps", "movups", "movdqa", "movdqu", "movapd", "movupd", "movntps", "movntdq", "movntpd", "lddqu", "movntdqa"):
             d, s = ops
             if self.isx(d): e("%s = %s;" % (self.xmm(d), x128(s)))
@@ -973,6 +994,10 @@ class FuncGen:
         "pmaxsw": ("h", 8, "a > b ? a : b"), "pminsw": ("h", 8, "a < b ? a : b"), "pmaxub": ("b", 16, "a > b ? a : b"),
         "pminub": ("b", 16, "a < b ? a : b"), "pmaxsd": ("i", 4, "a > b ? a : b"), "pminsd": ("i", 4, "a < b ? a : b"),
         "pmaxud": ("u", 4, "a > b ? a : b"), "pminud": ("u", 4, "a < b ? a : b"),
+        "pmaxsb": ("c", 16, "a > b ? a : b"), "pminsb": ("c", 16, "a < b ? a : b"), "pmaxuw": ("w", 8, "a > b ? a : b"), "pminuw": ("w", 8, "a < b ? a : b"),
+        "psignb": ("c", 16, "(int8_t)(b < 0 ? -a : b == 0 ? 0 : a)"), "psignw": ("h", 8, "(int16_t)(b < 0 ? -a : b == 0 ? 0 : a)"),
+        "psignd": ("i", 4, "(int32_t)(b < 0 ? 0u - (uint32_t)a : b == 0 ? 0 : a)"),
+        "pmulhrsw": ("h", 8, "(int16_t)(((a * b >> 14) + 1) >> 1)"),
         "pavgb": ("b", 16, "(uint8_t)((a + b + 1) >> 1)"), "pavgw": ("w", 8, "(uint16_t)((a + b + 1) >> 1)"),
         "pabsd": ("i", 4, "b < 0 ? -b : b"), "pabsw": ("h", 8, "(int16_t)(b < 0 ? -b : b)"), "pabsb": ("c", 16, "(int8_t)(b < 0 ? -b : b)"),
         "minps": ("f", 4, "a < b ? a : b"), "maxps": ("f", 4, "a > b ? a : b"), "minpd": ("d", 2, "a < b ? a : b"), "maxpd": ("d", 2, "a > b ? a : b"),
@@ -989,6 +1014,7 @@ class FuncGen:
         "pmaxsw": ("vh", "VSEL(a > b, a, b)"), "pminsw": ("vh", "VSEL(a < b, a, b)"), "pmaxub": ("vb", "VSEL(a > b, a, b)"),
         "pminub": ("vb", "VSEL(a < b, a, b)"), "pmaxsd": ("vi", "VSEL(a > b, a, b)"), "pminsd": ("vi", "VSEL(a < b, a, b)"),
         "pmaxud": ("vu", "VSEL(a > b, a, b)"), "pminud": ("vu", "VSEL(a < b, a, b)"),
+        "pmaxsb": ("vc", "VSEL(a > b, a, b)"), "pminsb": ("vc", "VSEL(a < b, a, b)"), "pmaxuw": ("vw", "VSEL(a > b, a, b)"), "pminuw": ("vw", "VSEL(a < b, a, b)"),
         "minps": ("vf", "VSEL(a < b, a, b)"), "maxps": ("vf", "VSEL(a > b, a, b)"),   # NaN or equal: the source, like SSE
         "minpd": ("vd", "VSEL(a < b, a, b)"), "maxpd": ("vd", "VSEL(a > b, a, b)"),
     }
@@ -1014,6 +1040,8 @@ class FuncGen:
             elif m == "movd": e(self.wr(d, "(uint32_t)%s" % mm(ops[1]), 4))
             else: e(self.wr(d, mm(ops[1]), 8))
             return True
+        if m == "movdq2q" and self.ismm(d) and self.isx(ops[1]):
+            e("%s = %s.q[0];" % (mm(d), self.xmm(ops[1]))); return True
         if not self.ismm(d): raise Unsupported("mmx dest " + m)
         D = mm(d)
         src = rd64(ops[1]) if len(ops) > 1 else None
@@ -1049,6 +1077,10 @@ class FuncGen:
               % (src, D, n, fi, fo, sat, fi, fo, n, sat, D)); return True
         if m == "pmaddwd" and src:
             e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}, r_; for (int k = 0; k < 2; k++) r_.i[k] = (int32_t)((uint32_t)(d_.h[2*k] * s_.h[2*k]) + (uint32_t)(d_.h[2*k+1] * s_.h[2*k+1])); %s = r_.q[0]; }" % (src, D, D)); return True
+        if m == "psadbw" and src:
+            e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}; uint64_t t = 0; for (int k = 0; k < 8; k++) { int v = d_.b[k] - s_.b[k]; t += v < 0 ? -v : v; } %s = t; }" % (src, D, D)); return True
+        if m == "pmaddubsw" and src:
+            e("{ MM64 s_ = {.q = {%s}}, d_ = {.q = {%s}}, r_; for (int k = 0; k < 4; k++) { int t = d_.b[2*k] * s_.c[2*k] + d_.b[2*k+1] * s_.c[2*k+1]; r_.h[k] = (int16_t)(t > 32767 ? 32767 : t < -32768 ? -32768 : t); } %s = r_.q[0]; }" % (src, D, D)); return True
         raise Unsupported("mmx " + m)
 
     def vec(self, i, m, ops):
@@ -1130,6 +1162,19 @@ class FuncGen:
             e("{ XMM s_ = %s, d_ = %s, r_; r_.q[0] = (uint64_t)d_.u[0] * s_.u[0]; r_.q[1] = (uint64_t)d_.u[2] * s_.u[2]; %s = r_; }" % (src, D, D)); return True
         if m == "pmuldq" and src:
             e("{ XMM s_ = %s, d_ = %s, r_; r_.l[0] = (int64_t)d_.i[0] * s_.i[0]; r_.l[1] = (int64_t)d_.i[2] * s_.i[2]; %s = r_; }" % (src, D, D)); return True
+        mh = re.match(r"ph(add|sub)(w|d|sw)$", m)
+        if mh and src:   # horizontal pairs: the low half from the destination, the high half from the source
+            op = "+" if mh.group(1) == "add" else "-"
+            if mh.group(2) == "d":
+                e("{ XMM s_ = %s, d_ = %s, r_; for (int k = 0; k < 2; k++) { r_.u[k] = d_.u[2*k] %s d_.u[2*k+1]; r_.u[2+k] = s_.u[2*k] %s s_.u[2*k+1]; } %s = r_; }" % (src, D, op, op, D))
+            else:
+                sat = "(t > 32767 ? 32767 : t < -32768 ? -32768 : t)" if mh.group(2) == "sw" else "t"
+                e("{ XMM s_ = %s, d_ = %s, r_; for (int k = 0; k < 4; k++) { int t = d_.h[2*k] %s d_.h[2*k+1]; r_.h[k] = (int16_t)%s; t = s_.h[2*k] %s s_.h[2*k+1]; r_.h[4+k] = (int16_t)%s; } %s = r_; }"
+                  % (src, D, op, sat, op, sat, D))
+            return True
+        if m == "mpsadbw" and src and imm is not None:   # eight sums of absolute differences of four bytes
+            e("{ XMM s_ = %s, d_ = %s, r_; for (int k = 0; k < 8; k++) { int t = 0; for (int j = 0; j < 4; j++) { int v = d_.b[%d+k+j] - s_.b[%d+j]; t += v < 0 ? -v : v; } r_.w[k] = (uint16_t)t; } %s = r_; }"
+              % (src, D, ((imm >> 2) & 1) * 4, (imm & 3) * 4, D)); return True
         if m == "pmaddubsw" and src:
             e("{ XMM s_ = %s, d_ = %s, r_; for (int k = 0; k < 8; k++) { int t = d_.b[2*k] * s_.c[2*k] + d_.b[2*k+1] * s_.c[2*k+1]; r_.h[k] = (int16_t)(t > 32767 ? 32767 : t < -32768 ? -32768 : t); } %s = r_; }" % (src, D, D)); return True
         if m == "pmaddwd" and src:
@@ -1307,9 +1352,22 @@ class Translator:
             k = bisect.bisect_right(cov_lo, a) - 1
             return k >= 0 and covered[k][0] <= a < covered[k][1]
         calls = set()
+        # A function's range includes its switch tables (MSVC puts them after the code, inside the .pdata range). Swept
+        # as code, table bytes decode to branches with arbitrary targets, and one that happens to land on an instruction
+        # boundary of a neighbouring leaf function would become a start that cuts that function in two. The sweep stops
+        # at the first table the function's own dispatch code names ([base + index*4 + rva], or the byte table of a
+        # two-level switch, [base + index + rva]).
+        JTAB_ANY = re.compile(r"\[\w+ \+ \w+(?:\*[1248])? \+ (0x[0-9a-f]+)\]")
         for s, (e, u) in pe.pdata.items():
             o = s - pe.text_lo
+            stop = e
             for (a, sz, mn, opst) in lite.disasm_lite(code[o:e - pe.text_lo], s):
+                if a >= stop: break
+                if mn in ("mov", "movsxd", "movzx"):
+                    tm = JTAB_ANY.search(opst)
+                    if tm:
+                        tab = pe.base + int(tm.group(1), 16)
+                        if a < tab < stop: stop = tab
                 if mn == "lea":
                     t = lea_target(a, sz, opst)
                     if t is not None and not (s <= t < e): calls.add(t)
