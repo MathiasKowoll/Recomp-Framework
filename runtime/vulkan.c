@@ -910,7 +910,7 @@ void I_vulkan_1_dll_vkQueuePresentKHR(CPU *c) {
     if (cap_ns == ~0ull) {
         const char *e = getenv("RT_MAX_FPS"); long fps = e ? atol(e) : 0;
         cap_ns = fps > 0 ? (uint64_t)(1e9 / fps) : 0;
-        if (cap_ns) rt_log("[vulkan] frame cap %ld\n", fps); else rt_log("[vulkan] frame cap off\n");
+        if (cap_ns) rt_log("[vulkan] frame cap %ld\n", fps);
     }
     uint64_t interval = g_adaptive ? g_refresh_ns : 0;
     if (cap_ns > interval) interval = cap_ns;
